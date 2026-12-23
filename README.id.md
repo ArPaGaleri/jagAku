@@ -117,7 +117,7 @@
 
 ## Daftar Environment Variable
 
-Semua variabel utama menggunakan prefix `JAGAKU_*`. Variabel lama `CASADECK_*` tetap didukung otomatis sebagai fallback agar server lama tidak terputus.
+Semua variabel konfigurasi aplikasi menggunakan prefix `JAGAKU_*`.
 
 | Variabel | Wajib | Keterangan |
 | --- | --- | --- |

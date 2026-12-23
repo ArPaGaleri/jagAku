@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { ServerNodeSummary, TerminalSecurityConfig } from '../types/system';
 import { detectDangerousCommand } from '../utils/terminalGuard';
+import { useI18n } from '../i18n';
 
 interface TerminalViewProps {
   clusterNodes: ServerNodeSummary[];
@@ -52,13 +53,13 @@ const DEFAULT_SECURITY_CONFIG: TerminalSecurityConfig = {
   commandGuardEnabled: true,
 };
 
-const QUICK_COMMANDS: { label: string; cmd: string }[] = [
-  { label: 'Disk (df -h)', cmd: 'df -h\r' },
-  { label: 'RAM (free -h)', cmd: 'free -h\r' },
-  { label: 'Uptime & Load', cmd: 'uptime\r' },
-  { label: 'Docker PS', cmd: 'docker ps\r' },
-  { label: 'PM2 Status', cmd: 'pm2 status\r' },
-  { label: 'Log Agent', cmd: 'journalctl -u jagaku-agent -n 30 --no-pager\r' },
+const QUICK_COMMANDS: { labelId: string; labelEn: string; cmd: string }[] = [
+  { labelId: 'Disk (df -h)', labelEn: 'Disk (df -h)', cmd: 'df -h\r' },
+  { labelId: 'RAM (free -h)', labelEn: 'RAM (free -h)', cmd: 'free -h\r' },
+  { labelId: 'Uptime & Load', labelEn: 'Uptime & Load', cmd: 'uptime\r' },
+  { labelId: 'Docker PS', labelEn: 'Docker PS', cmd: 'docker ps\r' },
+  { labelId: 'PM2 Status', labelEn: 'PM2 Status', cmd: 'pm2 status\r' },
+  { labelId: 'Log Agent', labelEn: 'Agent Logs', cmd: 'journalctl -u jagaku-agent -n 30 --no-pager\r' },
 ];
 
 function decodeBase64ToBytes(b64: string): Uint8Array {
@@ -89,6 +90,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   onTerminalLock,
   onOpenAgentScript,
 }) => {
+  const { pick } = useI18n();
   const selectedNode = useMemo(
     () => clusterNodes.find((n) => n.id === selectedNodeId) ?? clusterNodes[0] ?? null,
     [clusterNodes, selectedNodeId]
@@ -105,7 +107,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const clientLineBufRef = useRef<string>('');
 
   const [connState, setConnState] = useState<ConnectionState>('connecting');
-  const [statusMessage, setStatusMessage] = useState<string>('Menghubungkan sesi terminal...');
+  const [statusMessage, setStatusMessage] = useState<string>(() =>
+    pick('Menghubungkan sesi terminal...', 'Connecting terminal session...')
+  );
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
   // Security states
@@ -189,7 +193,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!unlockPassword.trim()) {
-      setUnlockError('Masukkan kata sandi admin.');
+      setUnlockError(pick('Masukkan kata sandi admin.', 'Enter admin password.'));
       return;
     }
     setUnlockBusy(true);
@@ -206,7 +210,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         error?: string;
       };
       if (!res.ok || !data.terminalToken || !data.expiresAt) {
-        throw new Error(data.error ?? 'Verifikasi kata sandi gagal.');
+        throw new Error(data.error ?? pick('Verifikasi kata sandi gagal.', 'Password verification failed.'));
       }
       setUnlockPassword('');
       onTerminalUnlock(data.terminalToken, data.expiresAt);
@@ -235,7 +239,12 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const handleSaveSecuritySettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!secSavePassword.trim()) {
-      setSecSaveError('Masukkan kata sandi admin untuk menyimpan kebijakan keamanan.');
+      setSecSaveError(
+        pick(
+          'Masukkan kata sandi admin untuk menyimpan kebijakan keamanan.',
+          'Enter admin password to save security policy.'
+        )
+      );
       return;
     }
     setSecSaveBusy(true);
@@ -251,7 +260,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       });
       const data = (await res.json()) as { config?: TerminalSecurityConfig; error?: string };
       if (!res.ok || !data.config) {
-        throw new Error(data.error ?? 'Gagal menyimpan kebijakan keamanan terminal.');
+        throw new Error(
+          data.error ??
+            pick(
+              'Gagal menyimpan kebijakan keamanan terminal.',
+              'Failed to save terminal security policy.'
+            )
+        );
       }
       setSecConfig(data.config);
       setDraftSec(data.config);
@@ -571,24 +586,24 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
   const badgeLabel =
     nodeTerminalDisabled || connState === 'terminal_disabled'
-      ? 'Dinonaktifkan'
+      ? pick('Dinonaktifkan', 'Disabled')
       : !isTerminalUnlocked
-      ? 'Terkunci'
+      ? pick('Terkunci', 'Locked')
       : connState === 'connected'
-      ? 'Terhubung'
+      ? pick('Terhubung', 'Connected')
       : connState === 'waiting_agent'
-      ? 'Menunggu Agen'
+      ? pick('Menunggu Agen', 'Waiting for Agent')
       : connState === 'waiting_agent_update'
-      ? 'Perlu Update Agen'
+      ? pick('Perlu Update Agen', 'Agent Update Needed')
       : connState === 'pull_unsupported'
-      ? 'Mode Pull'
+      ? pick('Mode Pull', 'Pull Mode')
       : connState === 'idle_timeout'
       ? 'Idle Timeout'
       : connState === 'error'
-      ? 'Gagal'
+      ? pick('Gagal', 'Error')
       : connState === 'disconnected'
-      ? 'Terputus'
-      : 'Menghubungkan';
+      ? pick('Terputus', 'Disconnected')
+      : pick('Menghubungkan', 'Connecting');
 
   const idleRemainingMs =
     secConfig.idleTimeoutMinutes > 0 && connState === 'connected'
@@ -611,10 +626,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             </div>
             <div>
               <h3 className="font-display text-sm font-extrabold text-zinc-950 dark:text-zinc-50">
-                Akses Terminal Server (PTY)
+                {pick('Akses Terminal Server (PTY)', 'Server Terminal Access (PTY)')}
               </h3>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Shell interaktif dengan verifikasi kata sandi, auto-idle timeout, &amp; guard perintah
+                {pick(
+                  'Shell interaktif dengan verifikasi kata sandi, auto-idle timeout, & guard perintah',
+                  'Interactive shell with password re-auth, auto-idle timeout, & command guard'
+                )}
               </p>
             </div>
           </div>
@@ -623,7 +641,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             {idleRemainingMs !== null && (
               <span
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900 text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
-                title="Sisa waktu sebelum terminal otomatis putus jika tidak ada aktivitas"
+                title={pick(
+                  'Sisa waktu sebelum terminal otomatis putus jika tidak ada aktivitas',
+                  'Remaining time before terminal auto-disconnects on inactivity'
+                )}
               >
                 <Clock className="w-3 h-3 text-[#D99B00]" />
                 <span>Idle {formatCountdown(idleRemainingMs)}</span>
@@ -633,7 +654,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             {unlockRemainingMs !== null && isTerminalUnlocked && (
               <span
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-mono text-emerald-700 dark:text-emerald-300"
-                title="Sisa masa buka kunci sesi terminal"
+                title={pick('Sisa masa buka kunci sesi terminal', 'Remaining terminal unlock duration')}
               >
                 <Unlock className="w-3 h-3" />
                 <span>{formatCountdown(unlockRemainingMs)}</span>
@@ -656,10 +677,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 type="button"
                 onClick={() => void handleLockTerminal()}
                 className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl text-red-600 dark:text-red-400"
-                title="Kunci kembali terminal & putuskan sesi aktif"
+                title={pick(
+                  'Kunci kembali terminal & putuskan sesi aktif',
+                  'Re-lock terminal & disconnect active session'
+                )}
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>Kunci</span>
+                <span>{pick('Kunci', 'Lock')}</span>
               </button>
             )}
 
@@ -672,10 +696,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 setShowSecModal(true);
               }}
               className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl"
-              title="Pengaturan Keamanan Terminal"
+              title={pick('Pengaturan Keamanan Terminal', 'Terminal Security Settings')}
             >
               <ShieldCheck className="w-3.5 h-3.5 text-[#D99B00] dark:text-[#F5C518]" />
-              <span>Keamanan</span>
+              <span>{pick('Keamanan', 'Security')}</span>
             </button>
 
             <button
@@ -683,7 +707,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               onClick={() => sendInput('\x03')}
               disabled={!canConnect || connState !== 'connected'}
               className="neo-btn-secondary px-2.5 py-1.5 text-xs font-bold rounded-xl disabled:opacity-40"
-              title="Kirim sinyal interrupt (Ctrl+C)"
+              title={pick('Kirim sinyal interrupt (Ctrl+C)', 'Send interrupt signal (Ctrl+C)')}
             >
               Ctrl+C
             </button>
@@ -697,7 +721,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-xl disabled:opacity-40"
             >
               <Eraser className="w-3.5 h-3.5" />
-              <span>Bersihkan</span>
+              <span>{pick('Bersihkan', 'Clear')}</span>
             </button>
             <button
               type="button"
@@ -706,7 +730,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               className="neo-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl disabled:opacity-40"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Hubungkan Ulang</span>
+              <span>{pick('Hubungkan Ulang', 'Reconnect')}</span>
             </button>
           </div>
         </div>
@@ -755,17 +779,17 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-200 dark:border-zinc-800">
           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-zinc-500 mr-1">
             <Zap className="w-3 h-3 text-[#D99B00]" />
-            <span>Perintah Cepat:</span>
+            <span>{pick('Perintah Cepat:', 'Quick Commands:')}</span>
           </span>
           {QUICK_COMMANDS.map((q) => (
             <button
-              key={q.label}
+              key={q.cmd}
               type="button"
               disabled={!canConnect || connState !== 'connected'}
               onClick={() => sendInput(q.cmd)}
               className="px-2 py-1 text-[11px] font-mono font-bold rounded-lg bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-500 disabled:opacity-40 transition-colors"
             >
-              {q.label}
+              {pick(q.labelId, q.labelEn)}
             </button>
           ))}
         </div>
@@ -777,7 +801,12 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           <div className="flex items-start gap-2.5 text-xs text-red-900 dark:text-red-200">
             <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">Perintah Berisiko Tinggi Diblokir oleh Command Guard</p>
+              <p className="font-bold">
+                {pick(
+                  'Perintah Berisiko Tinggi Diblokir oleh Command Guard',
+                  'High-Risk Command Blocked by Command Guard'
+                )}
+              </p>
               <p className="text-[11px] text-red-800 dark:text-red-300 mt-0.5">
                 {blockedAlert.reason} — <code className="font-mono font-bold">{blockedAlert.command}</code>
               </p>
@@ -787,7 +816,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             type="button"
             onClick={() => setBlockedAlert(null)}
             className="p-1 rounded-lg hover:bg-red-200/60 dark:hover:bg-red-900/50 text-red-700 dark:text-red-300 shrink-0"
-            aria-label="Tutup peringatan"
+            aria-label={pick('Tutup peringatan', 'Dismiss warning')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -800,9 +829,22 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">Agen Remote Belum Merespons Sesi Terminal</p>
+              <p className="font-bold">
+                {pick(
+                  'Agen Remote Belum Merespons Sesi Terminal',
+                  'Remote Agent Has Not Responded to Terminal Session'
+                )}
+              </p>
               <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5">
-                Pastikan agen pada <strong>{selectedNode.name}</strong> sedang online dan sudah menggunakan skrip Push Agent terbaru yang mendukung PTY Relay.
+                {pick(
+                  'Pastikan agen pada',
+                  'Ensure the agent on'
+                )}{' '}
+                <strong>{selectedNode.name}</strong>{' '}
+                {pick(
+                  'sedang online dan sudah menggunakan skrip Push Agent terbaru yang mendukung PTY Relay.',
+                  'is online and running the latest Push Agent script with PTY Relay support.'
+                )}
               </p>
             </div>
           </div>
@@ -812,7 +854,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               onClick={() => onOpenAgentScript(selectedNode)}
               className="neo-btn-primary px-3 py-1.5 text-xs font-bold rounded-xl shrink-0"
             >
-              Buka Skrip Agent Terbaru
+              {pick('Buka Skrip Agent Terbaru', 'Open Latest Agent Script')}
             </button>
           )}
         </div>
@@ -826,11 +868,18 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           </div>
           <div className="max-w-md mx-auto space-y-1.5">
             <h4 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
-              Akses Terminal Dinonaktifkan untuk {selectedNode?.name}
+              {pick('Akses Terminal Dinonaktifkan untuk', 'Terminal Access Disabled for')}{' '}
+              {selectedNode?.name}
             </h4>
             <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              Administrator menonaktifkan akses Web Terminal (PTY) pada server ini. Aktifkan kembali melalui menu{' '}
-              <strong>Monitor Sistem → Pengaturan Server</strong> jika dibutuhkan.
+              {pick(
+                'Administrator menonaktifkan akses Web Terminal (PTY) pada server ini. Aktifkan kembali melalui menu',
+                'An administrator disabled Web Terminal (PTY) access on this server. Re-enable it via'
+              )}{' '}
+              <strong>
+                {pick('Monitor Sistem → Pengaturan Server', 'System Monitor → Server Settings')}
+              </strong>{' '}
+              {pick('jika dibutuhkan.', 'if needed.')}
             </p>
           </div>
         </div>
@@ -843,10 +892,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               </div>
               <div>
                 <h4 className="font-display text-base font-extrabold text-zinc-950 dark:text-zinc-50">
-                  Verifikasi Kata Sandi Terminal
+                  {pick('Verifikasi Kata Sandi Terminal', 'Terminal Password Verification')}
                 </h4>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Masukkan kata sandi akun admin jagAku untuk membuka shell PTY ({secConfig.unlockDurationMinutes} menit)
+                  {pick(
+                    `Masukkan kata sandi akun admin jagAku untuk membuka shell PTY (${secConfig.unlockDurationMinutes} menit)`,
+                    `Enter your jagAku admin password to unlock PTY shell (${secConfig.unlockDurationMinutes} min)`
+                  )}
                 </p>
               </div>
             </div>
@@ -859,7 +911,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
-                Kata Sandi Admin
+                {pick('Kata Sandi Admin', 'Admin Password')}
               </label>
               <input
                 type="password"
@@ -867,22 +919,24 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 required
                 value={unlockPassword}
                 onChange={(e) => setUnlockPassword(e.target.value)}
-                placeholder="Masukkan kata sandi login..."
+                placeholder={pick('Masukkan kata sandi login...', 'Enter login password...')}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
               />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
               <span>
-                Idle Auto-Putus:{' '}
+                {pick('Idle Auto-Putus:', 'Idle Auto-Disconnect:')}{' '}
                 <strong className="text-zinc-800 dark:text-zinc-200">
-                  {secConfig.idleTimeoutMinutes > 0 ? `${secConfig.idleTimeoutMinutes} menit` : 'Nonaktif'}
+                  {secConfig.idleTimeoutMinutes > 0
+                    ? `${secConfig.idleTimeoutMinutes} ${pick('menit', 'min')}`
+                    : pick('Nonaktif', 'Off')}
                 </strong>
               </span>
               <span>
                 Command Guard:{' '}
                 <strong className="text-zinc-800 dark:text-zinc-200">
-                  {secConfig.commandGuardEnabled ? 'Aktif' : 'Nonaktif'}
+                  {secConfig.commandGuardEnabled ? pick('Aktif', 'Enabled') : pick('Nonaktif', 'Off')}
                 </strong>
               </span>
             </div>
@@ -893,7 +947,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               className="neo-btn-primary w-full py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Unlock className="w-4 h-4" />
-              <span>{unlockBusy ? 'Memverifikasi...' : `Buka Terminal (${selectedNode?.name ?? 'Node'})`}</span>
+              <span>
+                {unlockBusy
+                  ? pick('Memverifikasi...', 'Verifying...')
+                  : `${pick('Buka Terminal', 'Unlock Terminal')} (${selectedNode?.name ?? 'Node'})`}
+              </span>
             </button>
           </form>
         </div>
@@ -911,7 +969,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               </span>
               {secConfig.commandGuardEnabled && (
                 <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px]">
-                  <ShieldCheck className="w-3 h-3" /> Guard Aktif
+                  <ShieldCheck className="w-3 h-3" /> {pick('Guard Aktif', 'Guard On')}
                 </span>
               )}
             </div>
@@ -933,7 +991,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-extrabold text-zinc-950 dark:text-zinc-50 flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#D99B00] dark:text-[#F5C518]" />
-                <span>Kebijakan Keamanan Terminal</span>
+                <span>{pick('Kebijakan Keamanan Terminal', 'Terminal Security Policy')}</span>
               </h3>
               <button
                 type="button"
@@ -960,10 +1018,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 />
                 <div>
                   <span className="font-bold text-zinc-900 dark:text-zinc-100 block">
-                    Wajib Konfirmasi Kata Sandi Ulang
+                    {pick('Wajib Konfirmasi Kata Sandi Ulang', 'Require Password Re-authentication')}
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    Terminal tetap terkunci walaupun sesi "Ingat Saya" dashboard aktif.
+                    {pick(
+                      'Terminal tetap terkunci walaupun sesi "Ingat Saya" dashboard aktif.',
+                      'Keep terminal locked even when dashboard "Remember Me" session is active.'
+                    )}
                   </span>
                 </div>
               </label>
@@ -979,10 +1040,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 />
                 <div>
                   <span className="font-bold text-zinc-900 dark:text-zinc-100 block">
-                    Command Guard (Blokir Perintah Destruktif)
+                    {pick(
+                      'Command Guard (Blokir Perintah Destruktif)',
+                      'Command Guard (Block Destructive Commands)'
+                    )}
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    Mencegah eksekusi perintah berbahaya seperti <code className="font-mono">rm -rf /</code>, <code className="font-mono">mkfs</code>, <code className="font-mono">dd of=/dev/</code>, fork bomb, dan <code className="font-mono">shutdown/reboot</code>.
+                    {pick('Mencegah eksekusi perintah berbahaya seperti', 'Prevents dangerous commands like')}{' '}
+                    <code className="font-mono">rm -rf /</code>, <code className="font-mono">mkfs</code>,{' '}
+                    <code className="font-mono">dd of=/dev/</code>, fork bomb,{' '}
+                    {pick('dan', 'and')} <code className="font-mono">shutdown/reboot</code>.
                   </span>
                 </div>
               </label>
@@ -990,7 +1057,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Durasi Unlock (Menit)
+                    {pick('Durasi Unlock (Menit)', 'Unlock Duration (Min)')}
                   </label>
                   <select
                     value={draftSec.unlockDurationMinutes}
@@ -999,16 +1066,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                     }
                     className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 font-bold"
                   >
-                    <option value={5}>5 menit</option>
-                    <option value={10}>10 menit</option>
-                    <option value={15}>15 menit</option>
-                    <option value={30}>30 menit</option>
-                    <option value={60}>60 menit</option>
+                    <option value={5}>{pick('5 menit', '5 min')}</option>
+                    <option value={10}>{pick('10 menit', '10 min')}</option>
+                    <option value={15}>{pick('15 menit', '15 min')}</option>
+                    <option value={30}>{pick('30 menit', '30 min')}</option>
+                    <option value={60}>{pick('60 menit', '60 min')}</option>
                   </select>
                 </div>
                 <div>
                   <label className="block font-bold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Auto-Putus Idle (Menit)
+                    {pick('Auto-Putus Idle (Menit)', 'Idle Timeout (Min)')}
                   </label>
                   <select
                     value={draftSec.idleTimeoutMinutes}
@@ -1017,26 +1084,29 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                     }
                     className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 font-bold"
                   >
-                    <option value={0}>Nonaktif</option>
-                    <option value={3}>3 menit</option>
-                    <option value={5}>5 menit</option>
-                    <option value={10}>10 menit</option>
-                    <option value={15}>15 menit</option>
-                    <option value={30}>30 menit</option>
+                    <option value={0}>{pick('Nonaktif', 'Disabled')}</option>
+                    <option value={3}>{pick('3 menit', '3 min')}</option>
+                    <option value={5}>{pick('5 menit', '5 min')}</option>
+                    <option value={10}>{pick('10 menit', '10 min')}</option>
+                    <option value={15}>{pick('15 menit', '15 min')}</option>
+                    <option value={30}>{pick('30 menit', '30 min')}</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block font-bold text-zinc-700 dark:text-zinc-300 mb-1">
-                  Konfirmasi Kata Sandi Admin (Wajib untuk Menyimpan)
+                  {pick(
+                    'Konfirmasi Kata Sandi Admin (Wajib untuk Menyimpan)',
+                    'Admin Password Confirmation (Required to Save)'
+                  )}
                 </label>
                 <input
                   type="password"
                   required
                   value={secSavePassword}
                   onChange={(e) => setSecSavePassword(e.target.value)}
-                  placeholder="Kata sandi akun admin..."
+                  placeholder={pick('Kata sandi akun admin...', 'Admin account password...')}
                   className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 font-mono"
                 />
               </div>
@@ -1047,14 +1117,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                   onClick={() => setShowSecModal(false)}
                   className="neo-btn-secondary px-4 py-2 rounded-xl font-bold"
                 >
-                  Batal
+                  {pick('Batal', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={secSaveBusy}
                   className="neo-btn-primary px-4 py-2 rounded-xl font-extrabold disabled:opacity-50"
                 >
-                  {secSaveBusy ? 'Menyimpan...' : 'Simpan Kebijakan'}
+                  {secSaveBusy
+                    ? pick('Menyimpan...', 'Saving...')
+                    : pick('Simpan Kebijakan', 'Save Policy')}
                 </button>
               </div>
             </form>

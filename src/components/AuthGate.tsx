@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, ShieldCheck, Sun, Moon, AlertTriangle } from 'lucide-react';
+import { Eye, EyeOff, Languages, Lock, ShieldCheck, Sun, Moon, AlertTriangle } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAControls';
+import { useI18n } from '../i18n';
 
 interface AuthGateProps {
   initialized: boolean;
@@ -18,6 +19,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onToggleDarkMode,
   onAuthenticated,
 }) => {
+  const { lang, toggleLang, pick } = useI18n();
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -35,11 +37,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     if (isSetup) {
       if (password.length < 8) {
-        setErrorMsg('Kata sandi minimal 8 karakter.');
+        setErrorMsg(
+          pick('Kata sandi minimal 8 karakter.', 'Password must be at least 8 characters.')
+        );
         return;
       }
       if (password !== confirmPassword) {
-        setErrorMsg('Konfirmasi kata sandi tidak cocok.');
+        setErrorMsg(
+          pick('Konfirmasi kata sandi tidak cocok.', 'Password confirmation does not match.')
+        );
         return;
       }
     }
@@ -54,7 +60,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       });
       const body = (await res.json()) as { token?: string; username?: string; error?: string };
       if (!res.ok || !body.token) {
-        throw new Error(body.error ?? 'Autentikasi gagal');
+        throw new Error(body.error ?? pick('Autentikasi gagal', 'Authentication failed'));
       }
       onAuthenticated(body.token, body.username ?? username.trim(), rememberMe);
     } catch (err) {
@@ -72,11 +78,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <PWAInstallButton compact />
           <button
             type="button"
+            onClick={toggleLang}
+            title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
+            aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
+            className="neo-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold"
+          >
+            <Languages className="w-3.5 h-3.5" />
+            <span>{lang.toUpperCase()}</span>
+          </button>
+          <button
+            type="button"
             onClick={onToggleDarkMode}
             className="neo-btn-secondary inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold"
           >
             {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{darkMode ? 'Mode Terang' : 'Mode Gelap'}</span>
+            <span>
+              {darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
+            </span>
           </button>
         </div>
       </div>
@@ -100,11 +118,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <ShieldCheck className="w-5 h-5 text-zinc-950" />
               </div>
               <h2 className="font-display text-xl font-extrabold leading-snug">
-                Personal Cloud OS Terlindungi
+                {pick('Personal Cloud OS Terlindungi', 'Protected Personal Cloud OS')}
               </h2>
               <p className="text-xs text-zinc-300 leading-relaxed">
-                Akses kontrol Docker, transfer berkas, dan telemetri sistem hanya tersedia bagi
-                administrator yang terautentikasi.
+                {pick(
+                  'Akses kontrol Docker, transfer berkas, dan telemetri sistem hanya tersedia bagi administrator yang terautentikasi.',
+                  'Docker control, file transfers, and multi-server telemetry are restricted to authenticated administrators.'
+                )}
               </p>
             </div>
           </div>
@@ -113,19 +133,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="lg:col-span-7 p-6 sm:p-8 lg:p-10 flex flex-col justify-center">
             <div>
               <p className="text-xs font-bold text-[#B88200] dark:text-[#F5C518]">
-                {isSetup ? 'Konfigurasi Awal Node' : 'Autentikasi Administrator'}
+                {isSetup
+                  ? pick('Konfigurasi Awal Node', 'Initial Node Setup')
+                  : pick('Autentikasi Administrator', 'Administrator Sign In')}
               </p>
               <h1 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-950 dark:text-zinc-50 leading-tight">
                 {isSetup ? (
                   <>
-                    Buat Akun{' '}
+                    {pick('Buat Akun', 'Create First')}{' '}
                     <span className="inline-block -rotate-1 bg-[#F5C518] text-zinc-950 px-2.5 py-0.5 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]">
-                      Admin Pertama
+                      {pick('Admin Pertama', 'Admin Account')}
                     </span>
                   </>
                 ) : (
                   <>
-                    Masuk ke{' '}
+                    {pick('Masuk ke', 'Sign in to')}{' '}
                     <span className="inline-block -rotate-1 bg-[#F5C518] text-zinc-950 px-2.5 py-0.5 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]">
                       jagAku
                     </span>
@@ -134,10 +156,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </h1>
               <p className="mt-2.5 text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
                 {isSetup
-                  ? 'Tetapkan username dan kata sandi administrator untuk mengunci akses dasbor Anda.'
+                  ? pick(
+                      'Tetapkan username dan kata sandi administrator untuk mengunci akses dasbor Anda.',
+                      'Set an administrator username and password to secure your dashboard.'
+                    )
                   : envConfigured
-                  ? 'Gunakan username admin dan passcode server yang dikonfigurasi.'
-                  : 'Masukkan username dan kata sandi administrator Anda untuk melanjutkan.'}
+                  ? pick(
+                      'Gunakan username admin dan passcode server yang dikonfigurasi.',
+                      'Use the admin username and configured server passcode.'
+                    )
+                  : pick(
+                      'Masukkan username dan kata sandi administrator Anda untuk melanjutkan.',
+                      'Enter your administrator username and password to continue.'
+                    )}
               </p>
             </div>
 
@@ -166,7 +197,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
               <div>
                 <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
-                  Kata Sandi
+                  {pick('Kata Sandi', 'Password')}
                 </label>
                 <div className="relative">
                   <input
@@ -175,14 +206,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     autoComplete={isSetup ? 'new-password' : 'current-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={isSetup ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
+                    placeholder={
+                      isSetup
+                        ? pick('Minimal 8 karakter', 'Minimum 8 characters')
+                        : pick('Masukkan kata sandi', 'Enter password')
+                    }
                     className="w-full pl-3.5 pr-10 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
-                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    aria-label={
+                      showPassword
+                        ? pick('Sembunyikan kata sandi', 'Hide password')
+                        : pick('Tampilkan kata sandi', 'Show password')
+                    }
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -192,7 +231,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               {isSetup && (
                 <div>
                   <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
-                    Konfirmasi Kata Sandi
+                    {pick('Konfirmasi Kata Sandi', 'Confirm Password')}
                   </label>
                   <input
                     type={showPassword ? 'text' : 'password'}
@@ -200,13 +239,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     autoComplete="new-password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Ulangi kata sandi"
+                    placeholder={pick('Ulangi kata sandi', 'Re-enter password')}
                     className="w-full px-3.5 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
                   />
                 </div>
               )}
 
-               {!isSetup && (
+              {!isSetup && (
                 <label className="flex items-center gap-2.5 cursor-pointer pt-1 pb-1">
                   <input
                     type="checkbox"
@@ -215,7 +254,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     className="w-4 h-4 accent-[#F5C518] rounded"
                   />
                   <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                    Ingat Saya
+                    {pick('Ingat Saya', 'Remember Me')}
                   </span>
                 </label>
               )}
@@ -228,10 +267,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <Lock className="w-3.5 h-3.5" />
                 <span>
                   {submitting
-                    ? 'Memproses...'
+                    ? pick('Memproses...', 'Signing in...')
                     : isSetup
-                    ? 'Simpan & Masuk ke Dasbor'
-                    : 'Masuk'}
+                    ? pick('Simpan & Masuk ke Dasbor', 'Save & Open Dashboard')
+                    : pick('Masuk', 'Sign In')}
                 </span>
               </button>
             </form>
@@ -240,7 +279,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </div>
 
       <p className="text-center text-[11px] text-zinc-500 dark:text-zinc-400">
-        Sesi dikelola secara aman menggunakan token terenkripsi di memori browser.
+        {pick(
+          'Sesi dikelola secara aman menggunakan token terenkripsi di memori browser.',
+          'Sessions are secured with signed tokens stored in browser storage.'
+        )}
       </p>
     </div>
   );

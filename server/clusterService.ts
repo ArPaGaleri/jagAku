@@ -3312,11 +3312,7 @@ export async function triggerNodeSystemUpgrade(
 }
 
 export function verifyAgentPullToken(authHeader?: string, customHeader?: string): boolean {
-  const configured = (
-    process.env.JAGAKU_AGENT_TOKEN ||
-    process.env.CASADECK_AGENT_TOKEN ||
-    ''
-  ).trim();
+  const configured = (process.env.JAGAKU_AGENT_TOKEN || '').trim();
   if (!configured) return false;
   let provided = '';
   if (authHeader && authHeader.startsWith('Bearer ')) {

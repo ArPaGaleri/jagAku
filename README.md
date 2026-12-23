@@ -117,7 +117,7 @@
 
 ## Environment Variables
 
-All primary environment variables use the `JAGAKU_*` prefix. Legacy `CASADECK_*` names remain supported as automatic fallbacks for backward compatibility.
+All application environment variables use the `JAGAKU_*` prefix.
 
 | Variable | Required | Description |
 | --- | --- | --- |

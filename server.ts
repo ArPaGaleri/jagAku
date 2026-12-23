@@ -330,7 +330,7 @@ app.get('/api/agent/metrics', async (req, res) => {
   if (
     !verifyAgentPullToken(
       req.headers.authorization,
-      (req.headers['x-jagaku-agent-token'] || req.headers['x-casadeck-agent-token']) as string | undefined
+      req.headers['x-jagaku-agent-token'] as string | undefined
     )
   ) {
     res.status(401).json({ error: 'JAGAKU_AGENT_TOKEN tidak valid atau belum dikonfigurasi' });
@@ -350,7 +350,7 @@ app.post('/api/agent/control', async (req, res) => {
   if (
     !verifyAgentPullToken(
       req.headers.authorization,
-      (req.headers['x-jagaku-agent-token'] || req.headers['x-casadeck-agent-token']) as string | undefined
+      req.headers['x-jagaku-agent-token'] as string | undefined
     )
   ) {
     res.status(401).json({ error: 'JAGAKU_AGENT_TOKEN tidak valid atau belum dikonfigurasi' });
@@ -391,7 +391,7 @@ app.get('/api/agent/tools', async (req, res) => {
   if (
     !verifyAgentPullToken(
       req.headers.authorization,
-      (req.headers['x-jagaku-agent-token'] || req.headers['x-casadeck-agent-token']) as string | undefined
+      req.headers['x-jagaku-agent-token'] as string | undefined
     )
   ) {
     res.status(401).json({ error: 'JAGAKU_AGENT_TOKEN tidak valid atau belum dikonfigurasi' });
@@ -409,7 +409,7 @@ app.get('/api/agent/tools/logs', async (req, res) => {
   if (
     !verifyAgentPullToken(
       req.headers.authorization,
-      (req.headers['x-jagaku-agent-token'] || req.headers['x-casadeck-agent-token']) as string | undefined
+      req.headers['x-jagaku-agent-token'] as string | undefined
     )
   ) {
     res.status(401).json({ error: 'JAGAKU_AGENT_TOKEN tidak valid atau belum dikonfigurasi' });
@@ -437,7 +437,7 @@ app.post('/api/agent/tools/action', async (req, res) => {
   if (
     !verifyAgentPullToken(
       req.headers.authorization,
-      (req.headers['x-jagaku-agent-token'] || req.headers['x-casadeck-agent-token']) as string | undefined
+      req.headers['x-jagaku-agent-token'] as string | undefined
     )
   ) {
     res.status(401).json({ error: 'JAGAKU_AGENT_TOKEN tidak valid atau belum dikonfigurasi' });
