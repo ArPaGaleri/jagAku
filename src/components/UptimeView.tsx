@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { UptimeMonitorSummary, UptimeMonitorType } from '../types/system';
 import { SparklineChart, TelemetryAreaChart } from './Charts';
+import { useI18n } from '../i18n';
 import { formatDateInTz, formatTimeInTz } from '../utils/time';
 
 interface UptimeViewProps {
@@ -65,6 +66,7 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
   focusMonitorId = '',
   focusTrigger = 0,
 }) => {
+  const { pick } = useI18n();
   const [selectedId, setSelectedId] = useState<string>(focusMonitorId || '');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'up' | 'down' | 'paused'>('all');
@@ -280,27 +282,36 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
       {/* 4-Card KPI Strip (Matched to MonitorView Cluster Hub) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="neo-card rounded-2xl p-4">
-          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Total Domain</p>
+          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+            {pick('Total Domain', 'Total Domains')}
+          </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
             {monitors.length}
           </p>
         </div>
         <div className="neo-card rounded-2xl p-4">
-          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Domain Online</p>
+          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+            {pick('Domain Online', 'Domains Online')}
+          </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
             {upCount}
           </p>
         </div>
         <div className="neo-card rounded-2xl p-4">
           <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
-            Gangguan / SSL &amp; Domain Dekat Limit
+            {pick(
+              'Gangguan / SSL & Domain Dekat Limit',
+              'Issues / SSL & Domain Expiring'
+            )}
           </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-amber-700 dark:text-amber-400">
             {downCount + expiryWarnCount}
           </p>
         </div>
         <div className="neo-card rounded-2xl p-4">
-          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Rata-rata Uptime</p>
+          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+            {pick('Rata-rata Uptime', 'Average Uptime')}
+          </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
             {avgUptime === '—' ? '—' : `${avgUptime}%`}
           </p>
@@ -316,7 +327,7 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari domain, URL, atau host..."
+              placeholder={pick('Cari domain, URL, atau host...', 'Search domain, URL, or host...')}
               className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#FAF9F6] dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
             />
           </div>
@@ -324,10 +335,10 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
           <div className="flex items-center gap-1">
             {(
               [
-                { id: 'all', label: 'Semua' },
+                { id: 'all', label: pick('Semua', 'All') },
                 { id: 'up', label: 'Online' },
-                { id: 'down', label: 'Gangguan' },
-                { id: 'paused', label: 'Dijeda' },
+                { id: 'down', label: pick('Gangguan', 'Down') },
+                { id: 'paused', label: pick('Dijeda', 'Paused') },
               ] as const
             ).map((f) => (
               <button
@@ -358,7 +369,7 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
               }`}
             >
               <Table2 className="w-3.5 h-3.5" />
-              <span>Tabel Hub</span>
+              <span>{pick('Tabel Hub', 'Hub Table')}</span>
             </button>
             <button
               type="button"
@@ -370,7 +381,7 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
-              <span>Kartu Grid</span>
+              <span>{pick('Kartu Grid', 'Grid Cards')}</span>
             </button>
           </div>
 
@@ -380,7 +391,7 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
             className="neo-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>Tambah Domain</span>
+            <span>{pick('Tambah Domain', 'Add Domain')}</span>
           </button>
         </div>
       </div>
@@ -398,7 +409,7 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
             type="button"
             onClick={() => setFeedback(null)}
             className="p-1 rounded hover:bg-black/5"
-            aria-label="Tutup pesan"
+            aria-label={pick('Tutup pesan', 'Dismiss message')}
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -412,12 +423,13 @@ export const UptimeView: React.FC<UptimeViewProps> = ({
           </div>
           <div className="max-w-md mx-auto space-y-1.5">
             <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
-              Belum Ada Domain yang Dipantau
+              {pick('Belum Ada Domain yang Dipantau', 'No Monitored Domains Yet')}
             </h2>
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Tambahkan domain website, endpoint API, port TCP, atau DNS Anda untuk memantau
-              ketersediaan real-time, masa aktif sertifikat SSL, dan menerima peringatan Telegram
-              otomatis.
+              {pick(
+                'Tambahkan domain website, endpoint API, port TCP, atau DNS Anda untuk memantau ketersediaan real-time, masa aktif sertifikat SSL, dan menerima peringatan Telegram otomatis.',
+                'Add a website domain, API endpoint, TCP port, or DNS target to track real-time uptime, SSL & domain expiry, and receive automated Telegram alerts.'
+              )}
             </p>
           </div>
           <button

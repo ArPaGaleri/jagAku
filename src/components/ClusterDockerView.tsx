@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RemoteContainerMetric, ServerNodeSummary } from '../types/system';
+import { useI18n } from '../i18n';
 import { formatBytes, formatDockerUptime, formatPortBadge } from '../utils/format';
 
 interface ClusterDockerViewProps {
@@ -49,7 +50,10 @@ function getContainerSortRank(row: EnrichedContainerRow): number {
   return 5;
 }
 
-function getNodeStatusMeta(status: ServerNodeSummary['status']): {
+function getNodeStatusMeta(
+  status: ServerNodeSummary['status'],
+  pick: <T>(idText: T, enText: T) => T
+): {
   label: string;
   dotCls: string;
   textCls: string;
@@ -57,13 +61,13 @@ function getNodeStatusMeta(status: ServerNodeSummary['status']): {
   switch (status) {
     case 'critical':
       return {
-        label: 'Melebihi Batas',
+        label: pick('Melebihi Batas', 'Critical'),
         dotCls: 'bg-red-500',
         textCls: 'text-red-600 dark:text-red-400',
       };
     case 'warning':
       return {
-        label: 'Peringatan',
+        label: pick('Peringatan', 'Warning'),
         dotCls: 'bg-amber-500',
         textCls: 'text-amber-700 dark:text-amber-400',
       };
@@ -82,10 +86,13 @@ function getNodeStatusMeta(status: ServerNodeSummary['status']): {
   }
 }
 
-function getModeLabel(mode: ServerNodeSummary['mode']): string {
+function getModeLabel(
+  mode: ServerNodeSummary['mode'],
+  pick: <T>(idText: T, enText: T) => T
+): string {
   if (mode === 'push') return 'Push Agent';
   if (mode === 'pull') return 'Pull HTTPS';
-  return 'Host Lokal';
+  return pick('Host Lokal', 'Local Host');
 }
 
 export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
@@ -95,6 +102,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
   onOpenNodeConfigs,
   authFetch,
 }) => {
+  const { pick } = useI18n();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [nodeFilter, setNodeFilter] = useState<string>('all');
@@ -312,11 +320,11 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
               className="text-left group"
             >
               <span className="inline-flex items-center gap-1.5 font-bold text-zinc-950 dark:text-zinc-100 group-hover:underline decoration-[#F5C518] decoration-2">
-                <span className={`w-1.5 h-1.5 rounded-full ${getNodeStatusMeta(node.status).dotCls}`} />
+                <span className={`w-1.5 h-1.5 rounded-full ${getNodeStatusMeta(node.status, pick).dotCls}`} />
                 <span>{node.name}</span>
               </span>
               <span className="block text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
-                {getModeLabel(node.mode)}
+                {getModeLabel(node.mode, pick)}
               </span>
             </button>
           </td>
@@ -430,10 +438,10 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                   disabled={busy}
                   onClick={() => void handleControl(node, ct, 'stop')}
                   className="px-2 py-1 text-[11px] font-sans font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
-                  title={`Matikan ${ct.name}`}
+                  title={`${pick('Matikan', 'Stop')} ${ct.name}`}
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  <span>Matikan</span>
+                  <span>{pick('Matikan', 'Stop')}</span>
                 </button>
               </>
             ) : (
@@ -442,10 +450,10 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                 disabled={busy}
                 onClick={() => void handleControl(node, ct, 'start')}
                 className="neo-btn-primary px-2.5 py-1 text-[11px] font-sans font-bold rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
-                title={`Jalankan ${ct.name}`}
+                title={`${pick('Jalankan', 'Start')} ${ct.name}`}
               >
                 <Play className="w-3 h-3 fill-current" />
-                <span>Jalankan</span>
+                <span>{pick('Jalankan', 'Start')}</span>
               </button>
             )}
           </div>
@@ -459,21 +467,31 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
       {/* 4-Card KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="neo-card rounded-2xl p-4">
-          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Total Container</p>
+          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+            {pick('Total Container', 'Total Containers')}
+          </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
             {kpi.total}
           </p>
           <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
-            {kpi.serversWithDocker}/{clusterNodes.length} server aktif Docker
+            {pick(
+              `${kpi.serversWithDocker}/${clusterNodes.length} server aktif Docker`,
+              `${kpi.serversWithDocker}/${clusterNodes.length} servers with Docker`
+            )}
           </p>
         </div>
         <div className="neo-card rounded-2xl p-4">
-          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Container Aktif</p>
+          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+            {pick('Container Aktif', 'Running Containers')}
+          </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
             {kpi.running}
           </p>
           <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
-            {kpi.total - kpi.running} berhenti / dijeda
+            {pick(
+              `${kpi.total - kpi.running} berhenti / dijeda`,
+              `${kpi.total - kpi.running} stopped / paused`
+            )}
           </p>
         </div>
         <div className="neo-card rounded-2xl p-4">
@@ -490,16 +508,20 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
             {kpi.issues}
           </p>
           <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
-            {kpi.issues > 0 ? 'Perlu pengecekan segera' : 'Semua terpantau sehat'}
+            {kpi.issues > 0
+              ? pick('Perlu pengecekan segera', 'Requires attention')
+              : pick('Semua terpantau sehat', 'All containers healthy')}
           </p>
         </div>
         <div className="neo-card rounded-2xl p-4">
-          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Sisa Cache Docker</p>
+          <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+            {pick('Sisa Cache Docker', 'Reclaimable Cache')}
+          </p>
           <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-amber-700 dark:text-amber-400">
             {formatBytes(kpi.reclaimableBytes)}
           </p>
           <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Dapat dibersihkan aman
+            {pick('Dapat dibersihkan aman', 'Safe to prune')}
           </p>
         </div>
       </div>
@@ -514,7 +536,10 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari container, image, port, atau server..."
+                placeholder={pick(
+                  'Cari container, image, port, atau server...',
+                  'Search containers, images, ports, or servers...'
+                )}
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#FAF9F6] dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
               />
             </div>
@@ -522,10 +547,13 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  { id: 'all', label: 'Semua' },
-                  { id: 'running', label: 'Aktif' },
-                  { id: 'stopped', label: 'Mati / Dijeda' },
-                  { id: 'issue', label: `Bermasalah${kpi.issues > 0 ? ` (${kpi.issues})` : ''}` },
+                  { id: 'all', label: pick('Semua', 'All') },
+                  { id: 'running', label: pick('Aktif', 'Running') },
+                  { id: 'stopped', label: pick('Mati / Dijeda', 'Stopped / Paused') },
+                  {
+                    id: 'issue',
+                    label: `${pick('Bermasalah', 'Issues')}${kpi.issues > 0 ? ` (${kpi.issues})` : ''}`,
+                  },
                 ] as const
               ).map((f) => (
                 <button
@@ -556,7 +584,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Per Server</span>
+                <span>{pick('Per Server', 'By Server')}</span>
               </button>
               <button
                 type="button"
@@ -568,7 +596,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                 }`}
               >
                 <Table2 className="w-3.5 h-3.5" />
-                <span>Semua Tabel</span>
+                <span>{pick('Semua Tabel', 'All Table')}</span>
               </button>
             </div>
 
@@ -577,10 +605,13 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
               onClick={() => void handleRefresh()}
               disabled={refreshing}
               className="neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl disabled:opacity-50"
-              title="Muat ulang daftar container semua server"
+              title={pick(
+                'Muat ulang daftar container semua server',
+                'Refresh container list across all servers'
+              )}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>Segarkan</span>
+              <span>{pick('Segarkan', 'Refresh')}</span>
             </button>
           </div>
         </div>
@@ -600,12 +631,12 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                 : 'bg-[#FAF9F6] dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700 hover:border-zinc-900'
             }`}
           >
-            Semua ({kpi.running}/{kpi.total})
+            {pick('Semua', 'All')} ({kpi.running}/{kpi.total})
           </button>
           {clusterNodes.map((node) => {
             const list = node.metrics?.containers ?? [];
             const run = list.filter((c) => c.status === 'running').length;
-            const st = getNodeStatusMeta(node.status);
+            const st = getNodeStatusMeta(node.status, pick);
             return (
               <button
                 key={node.id}
@@ -654,12 +685,15 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
       {viewMode === 'grouped' ? (
         groupedByNode.length === 0 ? (
           <div className="neo-card rounded-2xl p-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
-            Tidak ada server atau container yang cocok dengan filter saat ini.
+            {pick(
+              'Tidak ada server atau container yang cocok dengan filter saat ini.',
+              'No servers or containers match the current filter.'
+            )}
           </div>
         ) : (
           <div className="space-y-5">
             {groupedByNode.map(({ node, rows, totalCount, runningCount, issueCount }) => {
-              const st = getNodeStatusMeta(node.status);
+              const st = getNodeStatusMeta(node.status, pick);
               const dockerDf = node.metrics?.dockerDiskUsage;
               const pruneBusy = pruneBusyNodeId === node.id;
 
@@ -681,17 +715,17 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                             <span>{st.label}</span>
                           </span>
                           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-bold">
-                            {runningCount}/{totalCount} Aktif
+                            {runningCount}/{totalCount} {pick('Aktif', 'Running')}
                           </span>
                           {issueCount > 0 && (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded border border-red-400/70 bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300">
                               <AlertTriangle className="w-3 h-3" />
-                              <span>{issueCount} Bermasalah</span>
+                              <span>{issueCount} {pick('Bermasalah', 'Issues')}</span>
                             </span>
                           )}
                         </div>
                         <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                          {node.region} · {getModeLabel(node.mode)}
+                          {node.region} · {getModeLabel(node.mode, pick)}
                           {node.metrics?.hostname ? ` · ${node.metrics.hostname}` : ''}
                         </p>
                       </div>
@@ -704,13 +738,16 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                           disabled={pruneBusy}
                           onClick={() => void handlePruneCache(node)}
                           className="neo-btn-secondary px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-                          title="Hapus build cache & dangling image Docker yang tidak terpakai"
+                          title={pick(
+                            'Hapus build cache & dangling image Docker yang tidak terpakai',
+                            'Prune unused Docker build cache & dangling images'
+                          )}
                         >
                           <Trash2 className={`w-3 h-3 ${pruneBusy ? 'animate-pulse text-amber-600' : ''}`} />
                           <span>
                             {pruneBusy
-                              ? 'Membersihkan...'
-                              : `Bersihkan Cache (${formatBytes(dockerDf.totalReclaimableBytes)})`}
+                              ? pick('Membersihkan...', 'Pruning...')
+                              : `${pick('Bersihkan Cache', 'Prune Cache')} (${formatBytes(dockerDf.totalReclaimableBytes)})`}
                           </span>
                         </button>
                       )}
@@ -720,7 +757,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                         className="neo-btn-secondary px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
                       >
                         <Activity className="w-3 h-3" />
-                        <span>Detail</span>
+                        <span>{pick('Detail', 'Details')}</span>
                       </button>
                       <button
                         type="button"
@@ -728,7 +765,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                         className="neo-btn-secondary px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
                       >
                         <FileCode2 className="w-3 h-3" />
-                        <span>Compose &amp; Log</span>
+                        <span>{pick('Compose & Log', 'Compose & Logs')}</span>
                       </button>
                     </div>
                   </div>
@@ -742,7 +779,9 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                           <th className="py-2.5 px-3 font-extrabold">Port</th>
                           <th className="py-2.5 px-3 font-extrabold">Status</th>
                           <th className="py-2.5 px-3 text-right font-extrabold">CPU / RAM</th>
-                          <th className="py-2.5 px-4 text-right font-extrabold">Kontrol</th>
+                          <th className="py-2.5 px-4 text-right font-extrabold">
+                            {pick('Kontrol', 'Actions')}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800 font-mono tabular-nums">
@@ -754,8 +793,14 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                               className="py-7 text-center font-sans text-zinc-500 dark:text-zinc-400"
                             >
                               {node.status === 'offline'
-                                ? 'Server sedang offline — menunggu heartbeat terbaru.'
-                                : 'Belum ada container Docker yang dilaporkan oleh server ini.'}
+                                ? pick(
+                                    'Server sedang offline — menunggu heartbeat terbaru.',
+                                    'Server is offline — waiting for latest heartbeat.'
+                                  )
+                                : pick(
+                                    'Belum ada container Docker yang dilaporkan oleh server ini.',
+                                    'No Docker containers reported by this server yet.'
+                                  )}
                             </td>
                           </tr>
                         )}
@@ -769,7 +814,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <span className="inline-flex items-center gap-1 font-sans font-bold text-zinc-700 dark:text-zinc-200">
                           <HardDrive className="w-3.5 h-3.5 text-zinc-500" />
-                          <span>Ruang Docker:</span>
+                          <span>{pick('Ruang Docker:', 'Docker Space:')}</span>
                         </span>
                         <span>
                           Images{dockerDf.imagesCount !== undefined ? ` (${dockerDf.imagesCount})` : ''}:{' '}
@@ -788,7 +833,7 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                         </span>
                       </div>
                       <span>
-                        Sisa dapat dibersihkan:{' '}
+                        {pick('Sisa dapat dibersihkan:', 'Reclaimable:')}{' '}
                         <strong
                           className={
                             dockerDf.totalReclaimableBytes > 0
@@ -818,7 +863,9 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                   <th className="py-3 px-3 font-extrabold">Port</th>
                   <th className="py-3 px-3 font-extrabold">Status</th>
                   <th className="py-3 px-3 text-right font-extrabold">CPU / RAM</th>
-                  <th className="py-3 px-4 text-right font-extrabold">Kontrol</th>
+                  <th className="py-3 px-4 text-right font-extrabold">
+                    {pick('Kontrol', 'Actions')}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800 font-mono tabular-nums">
@@ -829,7 +876,10 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
                       colSpan={6}
                       className="py-10 text-center font-sans text-zinc-500 dark:text-zinc-400"
                     >
-                      Tidak ada container Docker yang cocok dengan filter pencarian saat ini.
+                      {pick(
+                        'Tidak ada container Docker yang cocok dengan filter pencarian saat ini.',
+                        'No Docker containers match the current search filter.'
+                      )}
                     </td>
                   </tr>
                 )}

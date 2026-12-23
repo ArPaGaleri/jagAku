@@ -25,6 +25,7 @@ import {
   flashTabTitle,
   type AlertSoundKind,
 } from './utils/audioAlert';
+import { useI18n } from './i18n';
 import type {
   AlertEvent,
   ContainerItem,
@@ -41,6 +42,7 @@ import type {
 } from './types/system';
 
 export default function App() {
+  const { pick } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     try {
       const saved = localStorage.getItem('jagaku_active_tab') as NavTab;
@@ -65,8 +67,7 @@ export default function App() {
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
-      const saved =
-        localStorage.getItem('jagaku-theme') ?? localStorage.getItem('casadeck-theme');
+      const saved = localStorage.getItem('jagaku-theme');
       return saved === 'dark';
     } catch {
       return false;
@@ -636,7 +637,7 @@ export default function App() {
   if (authInitialized === null) {
     return (
       <div className="min-h-screen jagaku-canvas flex items-center justify-center text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-        Memeriksa status keamanan node...
+        {pick('Memeriksa status keamanan node...', 'Checking node security status...')}
       </div>
     );
   }
@@ -730,7 +731,12 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar
           activeTab={activeTab}
+          monitorSubTab={monitorSubTab}
           onSelectTab={(tab) => handleNavigate(tab)}
+          onSelectMonitorSubTab={(sub) => {
+            setMonitorSubTab(sub);
+            setActiveTab('monitor');
+          }}
           onOpenAddServer={() => {
             setMonitorSubTab('cluster');
             setActiveTab('monitor');
@@ -844,10 +850,10 @@ export default function App() {
               type="button"
               onClick={() => setLiveToasts([])}
               className="pointer-events-auto neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-extrabold shadow-md"
-              title="Tutup semua notifikasi"
+              title={pick('Tutup semua notifikasi', 'Dismiss all notifications')}
             >
               <X className="w-3.5 h-3.5" />
-              <span>Tutup Semua ({liveToasts.length})</span>
+              <span>{pick(`Tutup Semua (${liveToasts.length})`, `Dismiss All (${liveToasts.length})`)}</span>
             </button>
           )}
           {liveToasts.map((toast) => {
@@ -883,7 +889,9 @@ export default function App() {
                 >
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-extrabold uppercase tracking-wide text-zinc-950 dark:text-zinc-50">
-                      {isLogin ? 'Login SSH / Server' : 'Notifikasi Server'}
+                      {isLogin
+                        ? pick('Login SSH / Server', 'SSH / Server Login')
+                        : pick('Notifikasi Server', 'Server Alert')}
                     </span>
                     <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
                       {formatTimeInTz(toast.timestamp, alertConfig?.timezone)}
@@ -911,8 +919,8 @@ export default function App() {
                     e.stopPropagation();
                     setLiveToasts((curr) => curr.filter((t) => t.id !== toast.id));
                   }}
-                  aria-label="Tutup notifikasi"
-                  title="Tutup notifikasi"
+                  aria-label={pick('Tutup notifikasi', 'Dismiss notification')}
+                  title={pick('Tutup notifikasi', 'Dismiss notification')}
                   className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-red-600 hover:text-white hover:border-red-600 transition-colors shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />

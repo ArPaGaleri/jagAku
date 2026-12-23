@@ -17,6 +17,7 @@ import {
 import type { NavTab } from './TopBar';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAControls';
+import { useI18n } from '../i18n';
 import type { SystemMetrics } from '../types/system';
 import { formatBytes, formatDuration, getPrimaryLocalIp } from '../utils/format';
 
@@ -48,18 +49,6 @@ interface SidebarProps {
   onLogout: () => void;
 }
 
-const SIDEBAR_ITEMS: {
-  id: NavTab;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  { id: 'overview', label: 'Ikhtisar Node', icon: LayoutDashboard },
-  { id: 'docker', label: 'Docker & Container', icon: Box },
-  { id: 'files', label: 'File Manager', icon: FolderOpen },
-  { id: 'appstore', label: 'App Store', icon: Store },
-  { id: 'monitor', label: 'Monitor Sistem', icon: Activity },
-];
-
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
@@ -87,9 +76,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   authUsername,
   onLogout,
 }) => {
+  const { pick } = useI18n();
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const storagePercent = metrics?.storage.usagePercent ?? 0;
+
+  const sidebarItems: {
+    id: NavTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = [
+    { id: 'overview', label: pick('Ikhtisar Node', 'Node Overview'), icon: LayoutDashboard },
+    { id: 'docker', label: pick('Docker & Container', 'Docker & Containers'), icon: Box },
+    { id: 'files', label: pick('File Manager', 'File Manager'), icon: FolderOpen },
+    { id: 'appstore', label: 'App Store', icon: Store },
+    { id: 'monitor', label: pick('Monitor Sistem', 'System Monitor'), icon: Activity },
+  ];
 
   const content = (
     <div className="flex flex-col h-full bg-white dark:bg-[#18191e] border-r-2 border-zinc-900 dark:border-zinc-800 w-64">
@@ -99,7 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={onCloseMobile}
           className="p-2 rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-          aria-label="Tutup menu"
+          aria-label={pick('Tutup menu', 'Close menu')}
         >
           <X className="w-4 h-4" />
         </button>
@@ -108,10 +110,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="px-4 py-5 flex-1 min-h-0 overflow-y-auto space-y-6">
         <div>
           <p className="px-3 mb-2.5 text-[11px] font-bold tracking-wide text-zinc-500 dark:text-zinc-400">
-            Workspace Cloud
+            {pick('Workspace Cloud', 'Cloud Workspace')}
           </p>
           <div className="space-y-1.5">
-            {SIDEBAR_ITEMS.map((item) => {
+            {sidebarItems.map((item) => {
               const Icon = item.icon;
               const active =
                 activeTab === item.id &&
@@ -173,7 +175,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Terminal className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Terminal Server</span>
+                  <span className="truncate">{pick('Terminal Server', 'Server Terminal')}</span>
                 </span>
                 <span
                   className={`text-[10px] font-mono ${
@@ -199,7 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Globe className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Domain Monitor</span>
+                  <span className="truncate">{pick('Domain Monitor', 'Domain Monitor')}</span>
                 </span>
                 <span
                   className={`text-[11px] font-mono tabular-nums ${
@@ -225,7 +227,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Box className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Docker Server</span>
+                  <span className="truncate">{pick('Docker Server', 'Docker Servers')}</span>
                 </span>
                 <span
                   className={`text-[11px] font-mono tabular-nums ${
@@ -251,7 +253,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <FileCode2 className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Config & Log</span>
+                  <span className="truncate">{pick('Config & Log', 'Configs & Logs')}</span>
                 </span>
                 <span
                   className={`text-[10px] font-mono ${
@@ -269,7 +271,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between text-xs font-bold text-zinc-800 dark:text-zinc-200 mb-2">
             <span className="flex items-center gap-1.5">
               <HardDrive className="w-3.5 h-3.5 text-zinc-500" />
-              <span>Penyimpanan Utama</span>
+              <span>{pick('Penyimpanan Utama', 'Primary Storage')}</span>
             </span>
             <span className="font-mono tabular-nums">{storagePercent.toFixed(0)}%</span>
           </div>
@@ -284,27 +286,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? `${formatBytes(metrics.storage.usedBytes)} / ${formatBytes(
                   metrics.storage.totalBytes
                 )}`
-              : 'Memuat kapasitas...'}
+              : pick('Memuat kapasitas...', 'Loading capacity...')}
           </p>
         </div>
 
         <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 px-3 space-y-2 text-xs">
-          <p className="font-bold text-zinc-800 dark:text-zinc-200">Identitas Node</p>
+          <p className="font-bold text-zinc-800 dark:text-zinc-200">
+            {pick('Identitas Node', 'Node Identity')}
+          </p>
           <div className="space-y-1.5 text-zinc-500 dark:text-zinc-400">
             <div className="flex items-center justify-between gap-2">
-              <span>Host</span>
+              <span>{pick('Host', 'Host')}</span>
               <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200 truncate max-w-[130px]">
                 {metrics?.hostname ?? '-'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span>IP Lokal</span>
+              <span>{pick('IP Lokal', 'Local IP')}</span>
               <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200 truncate max-w-[130px]">
                 {getPrimaryLocalIp(metrics) ?? '-'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span>Arsitektur</span>
+              <span>{pick('Arsitektur', 'Arch')}</span>
               <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200">
                 {metrics?.arch ?? '-'}
               </span>
@@ -318,7 +322,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex items-center justify-between gap-2">
               <span>Docker</span>
               <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200">
-                {metrics?.dockerMode === 'socket' ? 'Engine Socket' : 'Mode Lokal'}
+                {metrics?.dockerMode === 'socket'
+                  ? 'Engine Socket'
+                  : pick('Mode Lokal', 'Local Mode')}
               </span>
             </div>
           </div>
@@ -332,7 +338,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={onToggleDarkMode}
           className="neo-btn-secondary w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
         >
-          <span>{darkMode ? 'Mode Terang' : 'Mode Gelap'}</span>
+          <span>
+            {darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
+          </span>
           {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
@@ -364,8 +372,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onLogout}
-            title="Keluar sesi"
-            aria-label="Keluar sesi"
+            title={pick('Keluar sesi', 'Sign out')}
+            aria-label={pick('Keluar sesi', 'Sign out')}
             className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
           >
             <LogOut className="w-4 h-4" />

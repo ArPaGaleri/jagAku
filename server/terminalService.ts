@@ -771,7 +771,6 @@ function isAllowedWsOrigin(request: http.IncomingMessage): boolean {
   for (const envUrl of [
     process.env.APP_URL,
     process.env.JAGAKU_PUBLIC_URL,
-    process.env.CASADECK_PUBLIC_URL,
   ]) {
     if (envUrl && envUrl.trim()) {
       try {

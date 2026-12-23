@@ -6,11 +6,7 @@ import type { NextFunction, Request, Response } from 'express';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
 
-const rawSessionSecret = (
-  process.env.JAGAKU_SESSION_SECRET ||
-  process.env.CASADECK_SESSION_SECRET ||
-  ''
-).trim();
+const rawSessionSecret = (process.env.JAGAKU_SESSION_SECRET || '').trim();
 const SESSION_SECRET =
   rawSessionSecret.length >= 16
     ? rawSessionSecret
@@ -43,11 +39,7 @@ const MAX_FAILED_ATTEMPTS = 10;
 const LOCK_WINDOW_MS = 5 * 60 * 1000;
 
 function getEnvPasscode(): string | null {
-  const val = (
-    process.env.JAGAKU_ADMIN_PASSCODE ||
-    process.env.CASADECK_ADMIN_PASSCODE ||
-    ''
-  ).trim();
+  const val = (process.env.JAGAKU_ADMIN_PASSCODE || '').trim();
   return val.length > 0 ? val : null;
 }
 

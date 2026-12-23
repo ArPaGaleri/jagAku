@@ -3,6 +3,7 @@ import {
   Bell,
   BellRing,
   Check,
+  Languages,
   Menu,
   Plus,
   ShieldAlert,
@@ -12,14 +13,18 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAControls';
+import { useI18n } from '../i18n';
 import type { AlertEvent } from '../types/system';
 import { formatTimeInTz } from '../utils/time';
 
 export type NavTab = 'overview' | 'docker' | 'files' | 'appstore' | 'monitor';
+export type TopBarMonitorSubTab = 'cluster' | 'docker' | 'configs';
 
 interface TopBarProps {
   activeTab: NavTab;
+  monitorSubTab?: string;
   onSelectTab: (tab: NavTab) => void;
+  onSelectMonitorSubTab?: (subTab: TopBarMonitorSubTab) => void;
   onOpenAddServer: () => void;
   onToggleMobileMenu: () => void;
   alertHistory?: AlertEvent[];
@@ -35,17 +40,19 @@ interface TopBarProps {
   onTestSound?: () => void;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string }[] = [
-  { id: 'overview', label: 'Ikhtisar' },
-  { id: 'docker', label: 'Container' },
-  { id: 'files', label: 'Berkas' },
-  { id: 'appstore', label: 'App Store' },
-  { id: 'monitor', label: 'Monitor' },
-];
+type HeaderMenuItem = {
+  id: string;
+  labelId: string;
+  labelEn: string;
+  isActive: (activeTab: NavTab, monitorSubTab?: string) => boolean;
+  onClick: () => void;
+};
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
+  monitorSubTab,
   onSelectTab,
+  onSelectMonitorSubTab,
   onOpenAddServer,
   onToggleMobileMenu,
   alertHistory = [],
@@ -60,8 +67,65 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleSound,
   onTestSound,
 }) => {
+  const { lang, toggleLang, pick } = useI18n();
   const [notifOpen, setNotifOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+
+  const headerItems: HeaderMenuItem[] = [
+    {
+      id: 'overview',
+      labelId: 'Ikhtisar',
+      labelEn: 'Overview',
+      isActive: (tab) => tab === 'overview',
+      onClick: () => onSelectTab('overview'),
+    },
+    {
+      id: 'cluster-docker',
+      labelId: 'Docker Server',
+      labelEn: 'Docker Servers',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'docker',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('docker');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'cluster-configs',
+      labelId: 'Config & Log',
+      labelEn: 'Configs & Logs',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'configs',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('configs');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'files',
+      labelId: 'Berkas',
+      labelEn: 'Files',
+      isActive: (tab) => tab === 'files',
+      onClick: () => onSelectTab('files'),
+    },
+    {
+      id: 'monitor',
+      labelId: 'Monitor',
+      labelEn: 'Monitor',
+      isActive: (tab, sub) => tab === 'monitor' && sub !== 'docker' && sub !== 'configs',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('cluster');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+  ];
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -82,13 +146,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [notifOpen]);
 
   return (
-    <header className="sticky top-0 z-30 h-16 bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-4 lg:px-8 flex items-center justify-between gap-4 lg:gap-8">
+    <header className="sticky top-0 z-30 h-16 bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-4 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
       <div className="flex items-center gap-3 shrink-0">
         <button
           type="button"
           onClick={onToggleMobileMenu}
           className="lg:hidden p-2 -ml-2 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
-          aria-label="Buka menu navigasi"
+          aria-label={pick('Buka menu navigasi', 'Open navigation menu')}
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -105,29 +169,29 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <nav
-        aria-label="Navigasi utama"
-        className="hidden md:flex items-center gap-7 text-xs font-bold tracking-wide"
+        aria-label={pick('Navigasi utama', 'Primary navigation')}
+        className="hidden md:flex items-center gap-5 xl:gap-7 text-xs font-bold tracking-wide"
       >
-        {NAV_ITEMS.map((item) => {
-          const active = activeTab === item.id;
+        {headerItems.map((item) => {
+          const active = item.isActive(activeTab, monitorSubTab);
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelectTab(item.id)}
+              onClick={item.onClick}
               className={`py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
                 active
                   ? 'border-[#F5C518] text-zinc-950 dark:text-zinc-50'
                   : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
               }`}
             >
-              {item.label}
+              {pick(item.labelId, item.labelEn)}
             </button>
           );
         })}
       </nav>
 
-      <div className="flex items-center gap-2.5 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         <PWAInstallButton compact />
         <button
           type="button"
@@ -135,8 +199,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="neo-btn-primary inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
         >
           <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-          <span className="hidden sm:inline">Tambah Server</span>
-          <span className="sm:hidden">Server</span>
+          <span className="hidden sm:inline">{pick('Tambah Server', 'Add Server')}</span>
+          <span className="sm:hidden">{pick('Server', 'Server')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleLang}
+          title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
+          aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
+          className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+        >
+          <Languages className="w-3.5 h-3.5" />
+          <span>{lang.toUpperCase()}</span>
         </button>
 
         {onToggleSound && (
@@ -145,10 +220,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onToggleSound}
             title={
               soundEnabled
-                ? 'Suara notifikasi web aktif (klik untuk membisukan)'
-                : 'Suara notifikasi web dibisukan (klik untuk aktifkan)'
+                ? pick(
+                    'Suara notifikasi web aktif (klik untuk membisukan)',
+                    'Web alert sound enabled (click to mute)'
+                  )
+                : pick(
+                    'Suara notifikasi web dibisukan (klik untuk aktifkan)',
+                    'Web alert sound muted (click to unmute)'
+                  )
             }
-            aria-label={soundEnabled ? 'Bisukan suara alert web' : 'Aktifkan suara alert web'}
+            aria-label={
+              soundEnabled
+                ? pick('Bisukan suara alert web', 'Mute web alert sound')
+                : pick('Aktifkan suara alert web', 'Enable web alert sound')
+            }
             className={`p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
               soundEnabled
                 ? 'neo-btn-secondary text-zinc-800 dark:text-zinc-200'
@@ -167,7 +252,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => setNotifOpen((prev) => !prev)}
-            aria-label="Notifikasi server & login SSH"
+            aria-label={pick('Notifikasi server & login SSH', 'Server & SSH login notifications')}
             aria-expanded={notifOpen}
             className="relative neo-btn-secondary p-2 rounded-xl text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
           >
@@ -188,12 +273,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-extrabold text-zinc-950 dark:text-zinc-50">
-                    Notifikasi Server &amp; SSH
+                    {pick('Notifikasi Server & SSH', 'Server & SSH Notifications')}
                   </p>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     {unreadCount > 0
-                      ? `${unreadCount} notifikasi baru belum dibaca`
-                      : 'Semua notifikasi sudah terbaca'}
+                      ? pick(
+                          `${unreadCount} notifikasi baru belum dibaca`,
+                          `${unreadCount} unread notifications`
+                        )
+                      : pick('Semua notifikasi sudah terbaca', 'All notifications read')}
                   </p>
                 </div>
                 {unreadCount > 0 && onMarkAllRead && (
@@ -203,7 +291,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700"
                   >
                     <Check className="w-3 h-3" />
-                    <span>Dibaca</span>
+                    <span>{pick('Dibaca', 'Mark read')}</span>
                   </button>
                 )}
               </div>
@@ -216,7 +304,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     ) : (
                       <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
                     )}
-                    <span>Suara Alert Web (Lokal)</span>
+                    <span>{pick('Suara Alert Web (Lokal)', 'Web Alert Sound (Local)')}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {onTestSound && (
@@ -227,9 +315,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                           onTestSound();
                         }}
                         className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-colors"
-                        title="Tes bunyi suara alert di peramban ini"
+                        title={pick(
+                          'Tes bunyi suara alert di peramban ini',
+                          'Test alert sound in this browser'
+                        )}
                       >
-                        Uji
+                        {pick('Uji', 'Test')}
                       </button>
                     )}
                     <button
@@ -241,7 +332,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                           : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
                       }`}
                     >
-                      {soundEnabled ? 'Aktif' : 'Bisu'}
+                      {soundEnabled ? pick('Aktif', 'On') : pick('Bisu', 'Muted')}
                     </button>
                   </div>
                 </div>
@@ -250,7 +341,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               {browserNotifSupported && onToggleBrowserNotif && (
                 <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
                   <span className="text-zinc-600 dark:text-zinc-400 font-medium">
-                    Notifikasi PWA &amp; Web Push
+                    {pick('Notifikasi PWA & Web Push', 'PWA & Web Push Notifications')}
                   </span>
                   <button
                     type="button"
@@ -261,7 +352,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                         : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
                     }`}
                   >
-                    {browserNotifEnabled ? 'Aktif' : 'Aktifkan'}
+                    {browserNotifEnabled ? pick('Aktif', 'On') : pick('Aktifkan', 'Enable')}
                   </button>
                 </div>
               )}
@@ -269,7 +360,10 @@ export const TopBar: React.FC<TopBarProps> = ({
               <div className="max-h-72 overflow-y-auto divide-y divide-zinc-200/80 dark:divide-zinc-800">
                 {alertHistory.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                    Belum ada aktivitas login SSH atau peringatan server.
+                    {pick(
+                      'Belum ada aktivitas login SSH atau peringatan server.',
+                      'No SSH login activity or server alerts yet.'
+                    )}
                   </div>
                 ) : (
                   alertHistory.slice(0, 8).map((ev) => {
@@ -342,7 +436,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                   className="w-full py-1.5 text-xs font-bold text-center text-zinc-900 dark:text-zinc-100 hover:underline"
                 >
-                  Lihat Riwayat &amp; Atur Telegram →
+                  {pick('Lihat Riwayat & Atur Telegram →', 'View History & Telegram Settings →')}
                 </button>
               </div>
             </div>

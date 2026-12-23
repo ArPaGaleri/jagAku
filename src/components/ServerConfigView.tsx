@@ -28,6 +28,7 @@ import type {
   ServerToolsSnapshot,
 } from '../types/system';
 import { formatBytes, formatDockerUptime, formatDuration, formatPortBadge } from '../utils/format';
+import { useI18n } from '../i18n';
 
 function normalizeContainerToken(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -162,6 +163,7 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
   onRefreshCluster,
   authFetch,
 }) => {
+  const { pick } = useI18n();
   const [toolTab, setToolTab] = useState<ToolTab>('nginx');
   const [nodeMode, setNodeMode] = useState<'local' | 'pull' | 'push'>('local');
   const [snapshot, setSnapshot] = useState<ServerToolsSnapshot | null>(null);
@@ -547,7 +549,7 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
             className="neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingTools ? 'animate-spin' : ''}`} />
-            <span>Muat Ulang</span>
+            <span>{pick('Muat Ulang', 'Refresh')}</span>
           </button>
         </div>
       </div>
@@ -573,7 +575,7 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
             type="button"
             onClick={() => setFeedback(null)}
             className="p-1 rounded hover:bg-black/5 shrink-0"
-            aria-label="Tutup pesan"
+            aria-label={pick('Tutup pesan', 'Dismiss message')}
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -583,14 +585,16 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
       {nodeMode === 'push' && !snapshot && (
         <div className="neo-card rounded-2xl p-6 text-xs space-y-2">
           <p className="font-extrabold text-zinc-950 dark:text-zinc-50 text-sm">
-            Menunggu Data Nginx, PM2, &amp; Docker dari Push Agent ({selectedNode?.name})
+            {pick(
+              `Menunggu Data Nginx, PM2, & Docker dari Push Agent (${selectedNode?.name})`,
+              `Waiting for Nginx, PM2, & Docker data from Push Agent (${selectedNode?.name})`
+            )}
           </p>
           <p className="text-zinc-600 dark:text-zinc-400">
-            Server ini memakai mode <strong>Push Agent</strong>. Perbarui skrip{' '}
-            <span className="font-mono font-bold">jagaku-agent.sh</span> melalui menu{' '}
-            <strong>Semua Server → Pengaturan Server → Putar Token & Skrip</strong> agar agen
-            mengirimkan status <span className="font-mono">nginx -t</span>, log akses/error,
-            proses PM2, serta file &amp; log Docker Compose secara berkala.
+            {pick(
+              'Server ini memakai mode Push Agent. Perbarui skrip jagaku-agent.sh melalui menu Semua Server → Pengaturan Server → Putar Token & Skrip agar agen mengirimkan status nginx -t, log akses/error, proses PM2, serta file & log Docker Compose secara berkala.',
+              'This server uses Push Agent mode. Update jagaku-agent.sh via All Servers → Server Settings → Rotate Token & Script so the agent reports nginx -t status, access/error logs, PM2 processes, and Docker Compose files & logs periodically.'
+            )}
           </p>
         </div>
       )}

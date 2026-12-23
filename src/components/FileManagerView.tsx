@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { FileEntry, FileListResponse } from '../types/system';
 import { formatBytes, formatDateTime } from '../utils/format';
+import { useI18n } from '../i18n';
 
 interface FileManagerViewProps {
   initialPath?: string;
@@ -35,10 +36,30 @@ interface FileManagerViewProps {
 }
 
 const QUICK_CLOUD_FOLDERS = [
-  { name: 'Documents', path: 'Documents', subtitle: 'Dokumen & konfigurasi' },
-  { name: 'Media', path: 'Media', subtitle: 'Foto, video & pustaka' },
-  { name: 'Docker-Volumes', path: 'Docker-Volumes', subtitle: 'Data persisten container' },
-  { name: 'Backups', path: 'Backups', subtitle: 'Snapshot & arsip sistem' },
+  {
+    name: 'Documents',
+    path: 'Documents',
+    subtitleId: 'Dokumen & konfigurasi',
+    subtitleEn: 'Documents & configs',
+  },
+  {
+    name: 'Media',
+    path: 'Media',
+    subtitleId: 'Foto, video & pustaka',
+    subtitleEn: 'Photos, videos & library',
+  },
+  {
+    name: 'Docker-Volumes',
+    path: 'Docker-Volumes',
+    subtitleId: 'Data persisten container',
+    subtitleEn: 'Persistent container data',
+  },
+  {
+    name: 'Backups',
+    path: 'Backups',
+    subtitleId: 'Snapshot & arsip sistem',
+    subtitleEn: 'System snapshots & archives',
+  },
 ];
 
 const AuthenticatedImage: React.FC<{
@@ -86,6 +107,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
   authToken,
   authFetch,
 }) => {
+  const { pick } = useI18n();
   const [currentPath, setCurrentPath] = useState(initialPath);
   const [listing, setListing] = useState<FileListResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -119,7 +141,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       const res = await authFetch(`/api/files/list?path=${encodeURIComponent(targetPath)}`);
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
-        throw new Error(body.error ?? 'Gagal memuat daftar berkas');
+        throw new Error(body.error ?? pick('Gagal memuat daftar berkas', 'Failed to load file list'));
       }
       const data = (await res.json()) as FileListResponse;
       setListing(data);
@@ -148,7 +170,9 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
     setErrorMsg(null);
     setUploadProgress(0);
     setUploadingLabel(
-      fileArray.length === 1 ? fileArray[0].name : `${fileArray.length} berkas`
+      fileArray.length === 1
+        ? fileArray[0].name
+        : `${fileArray.length} ${pick('berkas', 'files')}`
     );
 
     const xhr = new XMLHttpRequest();
@@ -167,16 +191,18 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       } else {
         try {
           const parsed = JSON.parse(xhr.responseText) as { error?: string };
-          setErrorMsg(parsed.error ?? 'Gagal mengunggah berkas');
+          setErrorMsg(parsed.error ?? pick('Gagal mengunggah berkas', 'Failed to upload file'));
         } catch {
-          setErrorMsg('Gagal mengunggah berkas');
+          setErrorMsg(pick('Gagal mengunggah berkas', 'Failed to upload file'));
         }
       }
     };
     xhr.onerror = () => {
       setUploadProgress(null);
       setUploadingLabel('');
-      setErrorMsg('Koneksi terputus saat mengunggah berkas');
+      setErrorMsg(
+        pick('Koneksi terputus saat mengunggah berkas', 'Connection lost while uploading files')
+      );
     };
     xhr.send(formData);
   };
@@ -187,7 +213,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       const res = await authFetch(`/api/files/download?path=${encodeURIComponent(entry.path)}`);
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
-        throw new Error(body.error ?? 'Gagal mengunduh berkas');
+        throw new Error(body.error ?? pick('Gagal mengunduh berkas', 'Failed to download file'));
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -215,7 +241,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       });
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
-        throw new Error(body.error ?? 'Gagal membuat folder');
+        throw new Error(body.error ?? pick('Gagal membuat folder', 'Failed to create folder'));
       }
       setNewFolderName('');
       setShowMkdir(false);
@@ -237,7 +263,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       });
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
-        throw new Error(body.error ?? 'Gagal mengubah nama');
+        throw new Error(body.error ?? pick('Gagal mengubah nama', 'Failed to rename item'));
       }
       setRenameTarget(null);
       await fetchListing(currentPath);
@@ -257,7 +283,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       });
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
-        throw new Error(body.error ?? 'Gagal menghapus item');
+        throw new Error(body.error ?? pick('Gagal menghapus item', 'Failed to delete item'));
       }
       await fetchListing(currentPath);
     } catch (err) {
@@ -285,7 +311,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
           setPreviewTruncated(data.truncated);
         }
       } catch {
-        setPreviewText('Gagal memuat pratinjau berkas.');
+        setPreviewText(pick('Gagal memuat pratinjau berkas.', 'Failed to load file preview.'));
       }
     }
   };
@@ -302,7 +328,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       });
       if (!res.ok) {
         const body = (await res.json()) as { error?: string };
-        throw new Error(body.error ?? 'Gagal menyimpan berkas');
+        throw new Error(body.error ?? pick('Gagal menyimpan berkas', 'Failed to save file'));
       }
       setSavedTextOk(true);
       await fetchListing(currentPath);
@@ -344,14 +370,14 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-extrabold text-zinc-950 dark:text-zinc-50">
-            File Manager & Transfer Berkas
+            {pick('File Manager & Transfer Berkas', 'File Manager & Transfers')}
           </h1>
           <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 font-mono tabular-nums">
             {listing
-              ? `Terpakai di Cloud: ${formatBytes(listing.storage.cloudFolderBytes)} · Tersedia di Disk: ${formatBytes(
+              ? `${pick('Terpakai di Cloud', 'Used in Cloud')}: ${formatBytes(listing.storage.cloudFolderBytes)} · ${pick('Tersedia di Disk', 'Available on Disk')}: ${formatBytes(
                   listing.storage.availableBytes
                 )}`
-              : 'Memuat informasi penyimpanan...'}
+              : pick('Memuat informasi penyimpanan...', 'Loading storage info...')}
           </p>
           <div className="mt-3 flex items-center gap-2 p-1 bg-white dark:bg-zinc-900 border-2 border-zinc-900 dark:border-zinc-700 rounded-xl shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] w-fit">
             <button
@@ -398,7 +424,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             className="neo-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl whitespace-nowrap"
           >
             <FolderPlus className="w-3.5 h-3.5" />
-            <span>Folder Baru</span>
+            <span>{pick('Folder Baru', 'New Folder')}</span>
           </button>
           <button
             type="button"
@@ -406,7 +432,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             className="neo-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Unggah Berkas</span>
+            <span>{pick('Unggah Berkas', 'Upload Files')}</span>
           </button>
         </div>
       </div>
@@ -427,7 +453,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
         <div className="neo-card rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs mb-2">
             <span className="font-bold text-zinc-900 dark:text-zinc-100">
-              Mengunggah {uploadingLabel}...
+              {pick('Mengunggah', 'Uploading')} {uploadingLabel}...
             </span>
             <span className="font-mono tabular-nums text-zinc-950 dark:text-[#F5C518] font-bold">
               {uploadProgress}%
@@ -444,15 +470,15 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
 
       {/* Direktori Penyimpanan Cloud Cepat */}
       {!currentPath.startsWith('sys:') && (
-        <section aria-label="Direktori Penyimpanan Cloud" className="space-y-3">
+        <section aria-label={pick('Direktori Penyimpanan Cloud', 'Cloud Storage Directories')} className="space-y-3">
           <div className="flex items-center justify-between gap-4">
             <div>
               <h2 className="font-display text-sm font-extrabold text-zinc-950 dark:text-zinc-50 flex items-center gap-2">
                 <HardDrive className="w-4 h-4 text-[#B88200] dark:text-[#F5C518]" />
-                <span>Direktori Penyimpanan Cloud</span>
+                <span>{pick('Direktori Penyimpanan Cloud', 'Cloud Storage Directories')}</span>
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Pintasan folder utama penyimpanan host
+                {pick('Pintasan folder utama penyimpanan host', 'Quick shortcuts to primary host storage folders')}
               </p>
             </div>
           </div>
@@ -481,7 +507,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                         {folder.name}
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                        {folder.subtitle}
+                        {pick(folder.subtitleId, folder.subtitleEn)}
                       </div>
                     </div>
                   </div>
@@ -523,7 +549,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari berkas di folder ini..."
+              placeholder={pick('Cari berkas di folder ini...', 'Search files in this folder...')}
               className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-zinc-900 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
             />
           </div>
@@ -532,7 +558,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('grid')}
-              title="Tampilan Grid"
+              title={pick('Tampilan Grid', 'Grid View')}
               className={`p-1.5 rounded-lg transition-colors ${
                 viewMode === 'grid'
                   ? 'bg-[#F5C518] text-zinc-950'
@@ -544,7 +570,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('list')}
-              title="Tampilan Tabel"
+              title={pick('Tampilan Tabel', 'List View')}
               className={`p-1.5 rounded-lg transition-colors ${
                 viewMode === 'list'
                   ? 'bg-[#F5C518] text-zinc-950'
@@ -558,7 +584,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
           <button
             type="button"
             onClick={() => void fetchListing(currentPath)}
-            title="Segarkan daftar"
+            title={pick('Segarkan daftar', 'Refresh list')}
             className="neo-btn-secondary p-2 rounded-xl"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -586,7 +612,8 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
       >
         {isDragging && (
           <div className="px-4 py-3 bg-[#F5C518] border-b-2 border-zinc-900 text-xs font-extrabold text-zinc-950 text-center">
-            Lepaskan berkas di sini untuk langsung mengunggah ke /DATA/{currentPath || ''}
+            {pick('Lepaskan berkas di sini untuk langsung mengunggah ke', 'Drop files here to upload directly to')}{' '}
+            /DATA/{currentPath || ''}
           </div>
         )}
 
@@ -602,10 +629,13 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
         ) : filteredEntries.length === 0 ? (
           <div className="p-12 text-center">
             <p className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
-              Folder ini masih kosong.
+              {pick('Folder ini masih kosong.', 'This folder is empty.')}
             </p>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-              Seret dan lepas berkas ke area ini atau klik tombol Unggah Berkas di atas.
+              {pick(
+                'Seret dan lepas berkas ke area ini atau klik tombol Unggah Berkas di atas.',
+                'Drag and drop files here or click Upload Files above.'
+              )}
             </p>
           </div>
         ) : viewMode === 'grid' ? (
@@ -647,7 +677,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleDownloadFile(entry)}
-                      title="Unduh"
+                      title={pick('Unduh', 'Download')}
                       className="p-1.5 rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-900"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -659,7 +689,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                       setRenameTarget(entry);
                       setRenameValue(entry.name);
                     }}
-                    title="Ubah Nama"
+                    title={pick('Ubah Nama', 'Rename')}
                     className="p-1.5 rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-900"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -667,7 +697,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setDeleteTarget(entry)}
-                    title="Hapus"
+                    title={pick('Hapus', 'Delete')}
                     className="p-1.5 rounded-md text-zinc-500 hover:text-red-600 hover:bg-white dark:hover:bg-zinc-900"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -681,10 +711,10 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b-2 border-zinc-900 dark:border-zinc-800 text-xs font-bold text-zinc-600 dark:text-zinc-400">
-                  <th className="py-3 px-4">Nama Berkas / Folder</th>
-                  <th className="py-3 px-4 text-right">Ukuran</th>
-                  <th className="py-3 px-4 text-right">Terakhir Diubah</th>
-                  <th className="py-3 px-4 text-right">Aksi</th>
+                  <th className="py-3 px-4">{pick('Nama Berkas / Folder', 'File / Folder Name')}</th>
+                  <th className="py-3 px-4 text-right">{pick('Ukuran', 'Size')}</th>
+                  <th className="py-3 px-4 text-right">{pick('Terakhir Diubah', 'Last Modified')}</th>
+                  <th className="py-3 px-4 text-right">{pick('Aksi', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800 text-xs">
@@ -718,7 +748,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleOpenEntry(entry)}
-                              title="Pratinjau / Edit"
+                              title={pick('Pratinjau / Edit', 'Preview / Edit')}
                               className="p-1.5 rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                             >
                               <Eye className="w-3.5 h-3.5" />
@@ -726,7 +756,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleDownloadFile(entry)}
-                              title="Unduh"
+                              title={pick('Unduh', 'Download')}
                               className="p-1.5 rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -739,7 +769,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                             setRenameTarget(entry);
                             setRenameValue(entry.name);
                           }}
-                          title="Ubah Nama"
+                          title={pick('Ubah Nama', 'Rename')}
                           className="p-1.5 rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -747,7 +777,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(entry)}
-                          title="Hapus"
+                          title={pick('Hapus', 'Delete')}
                           className="p-1.5 rounded-lg text-zinc-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -774,7 +804,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             className="neo-card relative z-10 w-full max-w-sm rounded-2xl p-6"
           >
             <h3 className="font-display text-base font-extrabold text-zinc-950 dark:text-zinc-50">
-              Buat Folder Baru
+              {pick('Buat Folder Baru', 'Create New Folder')}
             </h3>
             <input
               type="text"
@@ -782,7 +812,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
               required
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
-              placeholder="Nama folder..."
+              placeholder={pick('Nama folder...', 'Folder name...')}
               className="mt-3 w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
             />
             <div className="mt-4 flex justify-end gap-2">
@@ -791,13 +821,13 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                 onClick={() => setShowMkdir(false)}
                 className="neo-btn-secondary px-3.5 py-2 text-xs font-bold rounded-xl"
               >
-                Batal
+                {pick('Batal', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="neo-btn-primary px-3.5 py-2 text-xs font-bold rounded-xl"
               >
-                Buat Folder
+                {pick('Buat Folder', 'Create Folder')}
               </button>
             </div>
           </form>
@@ -816,7 +846,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
             className="neo-card relative z-10 w-full max-w-sm rounded-2xl p-6"
           >
             <h3 className="font-display text-base font-extrabold text-zinc-950 dark:text-zinc-50">
-              Ubah Nama
+              {pick('Ubah Nama', 'Rename')}
             </h3>
             <input
               type="text"
@@ -832,13 +862,13 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                 onClick={() => setRenameTarget(null)}
                 className="neo-btn-secondary px-3.5 py-2 text-xs font-bold rounded-xl"
               >
-                Batal
+                {pick('Batal', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="neo-btn-primary px-3.5 py-2 text-xs font-bold rounded-xl"
               >
-                Simpan Nama
+                {pick('Simpan Nama', 'Save Name')}
               </button>
             </div>
           </form>
@@ -854,11 +884,15 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
           />
           <div className="neo-card relative z-10 w-full max-w-sm rounded-2xl p-6">
             <h3 className="font-display text-base font-extrabold text-zinc-950 dark:text-zinc-50">
-              Hapus {deleteTarget.isDirectory ? 'Folder' : 'Berkas'}?
+              {pick('Hapus', 'Delete')}{' '}
+              {deleteTarget.isDirectory ? 'Folder' : pick('Berkas', 'File')}?
             </h3>
             <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
-              Item <span className="font-mono font-bold">{deleteTarget.name}</span> akan dihapus
-              permanen dari penyimpanan server.
+              {pick('Item', 'Item')} <span className="font-mono font-bold">{deleteTarget.name}</span>{' '}
+              {pick(
+                'akan dihapus permanen dari penyimpanan server.',
+                'will be permanently deleted from server storage.'
+              )}
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -866,14 +900,14 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                 onClick={() => setDeleteTarget(null)}
                 className="neo-btn-secondary px-3.5 py-2 text-xs font-bold rounded-xl"
               >
-                Batal
+                {pick('Batal', 'Cancel')}
               </button>
               <button
                 type="button"
                 onClick={() => void handleDeleteConfirm()}
                 className="px-3.5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 border-2 border-zinc-950 rounded-xl shadow-[2px_2px_0px_#18181b]"
               >
-                Hapus Permanen
+                {pick('Hapus Permanen', 'Delete Permanently')}
               </button>
             </div>
           </div>
@@ -904,7 +938,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                   className="neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Unduh</span>
+                  <span>{pick('Unduh', 'Download')}</span>
                 </button>
                 <button
                   type="button"
@@ -931,7 +965,10 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                 <div className="space-y-3">
                   {previewTruncated && (
                     <p className="text-xs text-amber-700 dark:text-amber-400 font-bold">
-                      Berkas melebihi 512 KB, hanya menampilkan sebagian isi awal.
+                      {pick(
+                        'Berkas melebihi 512 KB, hanya menampilkan sebagian isi awal.',
+                        'File exceeds 512 KB; showing initial content only.'
+                      )}
                     </p>
                   )}
                   <textarea
@@ -948,7 +985,7 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                       {savedTextOk ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
                           <Check className="w-4 h-4" />
-                          <span>Berkas berhasil disimpan</span>
+                          <span>{pick('Berkas berhasil disimpan', 'File saved successfully')}</span>
                         </span>
                       ) : (
                         <span />
@@ -959,15 +996,19 @@ export const FileManagerView: React.FC<FileManagerViewProps> = ({
                         onClick={() => void handleSaveText()}
                         className="neo-btn-primary px-4 py-2 text-xs font-bold rounded-xl disabled:opacity-50"
                       >
-                        {savingText ? 'Menyimpan...' : 'Simpan Perubahan'}
+                        {savingText
+                          ? pick('Menyimpan...', 'Saving...')
+                          : pick('Simpan Perubahan', 'Save Changes')}
                       </button>
                     </div>
                   )}
                 </div>
               ) : (
                 <div className="py-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                  Pratinjau langsung tidak tersedia untuk tipe berkas biner ini. Gunakan tombol
-                  Unduh di kanan atas untuk membuka di perangkat Anda.
+                  {pick(
+                    'Pratinjau langsung tidak tersedia untuk tipe berkas biner ini. Gunakan tombol Unduh di kanan atas untuk membuka di perangkat Anda.',
+                    'Live preview is unavailable for this binary file type. Use the Download button above to open it on your device.'
+                  )}
                 </div>
               )}
             </div>

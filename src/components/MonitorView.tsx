@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AlertSoundKind } from '../utils/audioAlert';
+import { useI18n } from '../i18n';
 import type {
   AlertEvent,
   AuditLogItem,
@@ -2392,6 +2393,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   onToggleSound,
   onTestSound,
 }) => {
+  const { pick } = useI18n();
   const [subTab, setSubTab] = useState<MonitorSubTab>(initialSubTab);
   const [selectedNodeId, setSelectedNodeId] = useState<string>('local-node');
 
@@ -3407,12 +3409,17 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
       <div className="space-y-4">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-extrabold text-zinc-950 dark:text-zinc-50 leading-snug">
-            Hub Monitor Multi-Server
+            {pick('Hub Monitor Multi-Server', 'Multi-Server Monitor Hub')}
           </h1>
           <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 font-mono tabular-nums">
-            {onlineCount}/{clusterNodes.length} Server Online ·{' '}
-            {warningOrCritCount} Peringatan Batas ·{' '}
-            {alertConfig?.enabled ? 'Notifikasi Telegram Aktif' : 'Notifikasi Telegram Nonaktif'}
+            {pick(
+              `${onlineCount}/${clusterNodes.length} Server Online · ${warningOrCritCount} Peringatan Batas · ${
+                alertConfig?.enabled ? 'Notifikasi Telegram Aktif' : 'Notifikasi Telegram Nonaktif'
+              }`,
+              `${onlineCount}/${clusterNodes.length} Servers Online · ${warningOrCritCount} Threshold Alerts · ${
+                alertConfig?.enabled ? 'Telegram Alerts Enabled' : 'Telegram Alerts Disabled'
+              }`
+            )}
           </p>
         </div>
 
@@ -3429,7 +3436,9 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <Server className="w-3.5 h-3.5" />
-                <span>Semua Server ({clusterNodes.length})</span>
+                <span>
+                  {pick('Semua Server', 'All Servers')} ({clusterNodes.length})
+                </span>
               </button>
               <button
                 type="button"
@@ -3442,7 +3451,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               >
                 <Box className="w-3.5 h-3.5" />
                 <span>
-                  Docker Server (
+                  {pick('Docker Server', 'Docker Servers')} (
                   {clusterNodes.reduce(
                     (sum, n) =>
                       sum + (n.metrics?.containers?.filter((c) => c.status === 'running').length ?? 0),
@@ -3461,7 +3470,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <Activity className="w-3.5 h-3.5" />
-                <span>Detail Sistem</span>
+                <span>{pick('Detail Sistem', 'System Details')}</span>
               </button>
               <button
                 type="button"
@@ -3485,7 +3494,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <Globe className="w-3.5 h-3.5" />
-                <span>Domain & SSL ({uptimeMonitors.length})</span>
+                <span>Domain &amp; SSL ({uptimeMonitors.length})</span>
               </button>
               <button
                 type="button"
@@ -3509,7 +3518,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <Bell className="w-3.5 h-3.5" />
-                <span>Notifikasi Telegram</span>
+                <span>{pick('Notifikasi Telegram', 'Telegram Alerts')}</span>
               </button>
             </div>
           </div>
@@ -3520,7 +3529,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
             className="neo-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap w-full sm:w-auto"
           >
             <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>Tambah Server</span>
+            <span>{pick('Tambah Server', 'Add Server')}</span>
           </button>
         </div>
       </div>
@@ -3551,27 +3560,33 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
           {/* Cluster Summary KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="neo-card rounded-2xl p-4">
-              <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Total Sistem</p>
+              <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+                {pick('Total Sistem', 'Total Systems')}
+              </p>
               <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {clusterNodes.length}
               </p>
             </div>
             <div className="neo-card rounded-2xl p-4">
-              <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Server Online</p>
+              <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+                {pick('Server Online', 'Online Servers')}
+              </p>
               <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
                 {onlineCount}
               </p>
             </div>
             <div className="neo-card rounded-2xl p-4">
               <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
-                Melebihi / Dekat Limit
+                {pick('Melebihi / Dekat Limit', 'Warning / Critical')}
               </p>
               <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-amber-700 dark:text-amber-400">
                 {warningOrCritCount}
               </p>
             </div>
             <div className="neo-card rounded-2xl p-4">
-              <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">Server Offline</p>
+              <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
+                {pick('Server Offline', 'Offline Servers')}
+              </p>
               <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-red-600 dark:text-red-400">
                 {offlineCount}
               </p>
@@ -3587,7 +3602,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                   type="text"
                   value={hubSearch}
                   onChange={(e) => setHubSearch(e.target.value)}
-                  placeholder="Cari server, host, OS..."
+                  placeholder={pick('Cari server, host, OS...', 'Search server, host, OS...')}
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#FAF9F6] dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
                 />
               </div>
@@ -3595,9 +3610,9 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               <div className="flex items-center gap-1">
                 {(
                   [
-                    { id: 'all', label: 'Semua' },
+                    { id: 'all', label: pick('Semua', 'All') },
                     { id: 'online', label: 'Online' },
-                    { id: 'alert', label: 'Peringatan' },
+                    { id: 'alert', label: pick('Peringatan', 'Alerts') },
                     { id: 'offline', label: 'Offline' },
                   ] as const
                 ).map((f) => (
@@ -3628,7 +3643,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <Table2 className="w-3.5 h-3.5" />
-                <span>Tabel Hub</span>
+                <span>{pick('Tabel Hub', 'Hub Table')}</span>
               </button>
               <button
                 type="button"
@@ -3640,14 +3655,17 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Kartu Grid</span>
+                <span>{pick('Kartu Grid', 'Grid Cards')}</span>
               </button>
             </div>
           </div>
 
           {filteredAndSortedNodes.length === 0 ? (
             <div className="neo-card rounded-2xl p-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
-              Tidak ada server yang cocok dengan filter pencarian saat ini.
+              {pick(
+                'Tidak ada server yang cocok dengan filter pencarian saat ini.',
+                'No servers match the current search filter.'
+              )}
             </div>
           ) : hubView === 'table' ? (
             /* BESZEL SYSTEMS TABLE */
@@ -3662,7 +3680,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                           onClick={() => toggleSort('name')}
                           className="inline-flex items-center gap-1 font-extrabold hover:text-zinc-950 dark:hover:text-white whitespace-nowrap"
                         >
-                          <span>Sistem</span>
+                          <span>{pick('Sistem', 'System')}</span>
                           <ArrowDownUp className="w-3 h-3" />
                         </button>
                       </th>

@@ -8,6 +8,7 @@ import type {
 } from '../types/system';
 import type { NavTab } from './TopBar';
 import { RadialRingGauge, SparklineChart } from './Charts';
+import { useI18n } from '../i18n';
 import { formatBytes, formatDuration, formatSpeedKbps, getPrimaryLocalIp } from '../utils/format';
 
 interface OverviewViewProps {
@@ -29,6 +30,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onNavigate,
   onOpenMonitorSubTab,
 }) => {
+  const { pick } = useI18n();
   const cpuSeries = history.map((h) => h.cpuPercent);
   const memSeries = history.map((h) => h.memoryPercent);
   const netSeries = history.map((h) => h.rxKbps + h.txKbps);
@@ -44,14 +46,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       <section className="neo-card rounded-2xl p-6 lg:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
         <div className="min-w-0">
           <p className="text-xs font-bold tracking-wide text-[#B88200] dark:text-[#F5C518]">
-            Pusat Kendali Server Rumah
+            {pick('Pusat Kendali Server Rumah', 'Home & Cloud Infrastructure Hub')}
           </p>
           <h1 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-950 dark:text-zinc-50 leading-snug text-balance">
-            Pantau Semua{' '}
+            {pick('Pantau Semua', 'Monitor All')}{' '}
             <span className="inline-block -rotate-1 bg-[#F5C518] text-zinc-950 px-2.5 py-0.5 border-2 border-zinc-950 shadow-[3px_3px_0px_#18181b]">
-              Node & Server
+              {pick('Node & Server', 'Nodes & Servers')}
             </span>{' '}
-            Dalam Satu Dasbor
+            {pick('Dalam Satu Dasbor', 'In One Dashboard')}
           </h1>
           <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400">
             <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-200">
@@ -85,7 +87,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             )}
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">
-              {runningCount} dari {containers.length} container host aktif ({totalContainerRamMb} MB)
+              {pick(
+                `${runningCount} dari ${containers.length} container host aktif (${totalContainerRamMb} MB)`,
+                `${runningCount} of ${containers.length} host containers active (${totalContainerRamMb} MB)`
+              )}
             </span>
           </div>
         </div>
@@ -97,21 +102,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             className="neo-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0"
           >
             <BarChart3 className="w-3.5 h-3.5" />
-            <span>Detail Metrik</span>
+            <span>{pick('Detail Metrik', 'Metric Details')}</span>
           </button>
         </div>
       </section>
 
       {/* 4-Column Real-Time KPI Strip */}
       <section
-        aria-label="Ringkasan sumber daya sistem"
+        aria-label={pick('Ringkasan sumber daya sistem', 'System resource summary')}
         className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
       >
         <div className="neo-card rounded-2xl p-5 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-3">
             <div>
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
-                Penggunaan CPU
+                {pick('Penggunaan CPU', 'CPU Usage')}
               </span>
               <div className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {metrics ? `${metrics.cpu.usagePercent.toFixed(1)}%` : '—'}
@@ -135,7 +140,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-start justify-between gap-3">
             <div>
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
-                Memori (RAM)
+                {pick('Memori (RAM)', 'Memory (RAM)')}
               </span>
               <div className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {metrics ? `${metrics.memory.usagePercent.toFixed(1)}%` : '—'}
@@ -163,13 +168,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-start justify-between gap-3">
             <div>
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
-                Kapasitas Storage
+                {pick('Kapasitas Storage', 'Storage Capacity')}
               </span>
               <div className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {metrics ? `${metrics.storage.usagePercent.toFixed(1)}%` : '—'}
               </div>
               <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-                {metrics ? `${formatBytes(metrics.storage.availableBytes)} tersedia` : '—'}
+                {metrics
+                  ? pick(
+                      `${formatBytes(metrics.storage.availableBytes)} tersedia`,
+                      `${formatBytes(metrics.storage.availableBytes)} free`
+                    )
+                  : '—'}
                 {(() => {
                   const rootPart =
                     metrics?.storage.partitions?.find((p) => p.mount === (metrics?.storage.mount ?? '/')) ??
@@ -233,7 +243,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               />
             </div>
             <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
-              <span>Terpakai: {metrics ? formatBytes(metrics.storage.usedBytes) : '—'}</span>
+              <span>
+                {pick('Terpakai', 'Used')}: {metrics ? formatBytes(metrics.storage.usedBytes) : '—'}
+              </span>
               <span>Total: {metrics ? formatBytes(metrics.storage.totalBytes) : '—'}</span>
             </div>
           </div>
@@ -243,22 +255,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-start justify-between gap-3">
             <div>
               <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
-                Lalu Lintas Jaringan
+                {pick('Lalu Lintas Jaringan', 'Network Traffic')}
               </span>
               <div className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
                 {metrics ? formatSpeedKbps(metrics.network.rxRateKbps) : '—'}
               </div>
               <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                 TX {metrics ? formatSpeedKbps(metrics.network.txRateKbps) : '—'} ·{' '}
-                {metrics?.network.interfaces.length ?? 0} Interface
+                {metrics?.network.interfaces.length ?? 0}{' '}
+                {pick('Interface', 'Interfaces')}
               </p>
               {metrics?.network.traffic && (
                 <p className="mt-0.5 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-                  Hari ini:{' '}
+                  {pick('Hari ini', 'Today')}:{' '}
                   {formatBytes(
                     metrics.network.traffic.todayRxBytes + metrics.network.traffic.todayTxBytes
                   )}{' '}
-                  · Bulan:{' '}
+                  · {pick('Bulan', 'Month')}:{' '}
                   {formatBytes(
                     metrics.network.traffic.monthRxBytes + metrics.network.traffic.monthTxBytes
                   )}
@@ -286,12 +299,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
-              Cluster Multi-Server & Peringatan Telegram
+              {pick('Cluster Multi-Server & Peringatan Telegram', 'Multi-Server Cluster & Telegram Alerts')}
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Pantau beban semua node ({clusterNodes.length} server) dalam satu jaringan · Notifikasi Telegram:{' '}
+              {pick(
+                `Pantau beban semua node (${clusterNodes.length} server) dalam satu jaringan · Notifikasi Telegram:`,
+                `Monitor load across all nodes (${clusterNodes.length} servers) in one network · Telegram Alerts:`
+              )}{' '}
               <span className="font-bold text-zinc-900 dark:text-zinc-200">
-                {alertEnabled ? 'Aktif' : 'Belum diaktifkan'}
+                {alertEnabled ? pick('Aktif', 'Enabled') : pick('Belum diaktifkan', 'Disabled')}
               </span>
             </p>
           </div>
@@ -302,14 +318,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               className="neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl whitespace-nowrap shrink-0"
             >
               <Bell className="w-3.5 h-3.5" />
-              <span>Atur Telegram</span>
+              <span>{pick('Atur Telegram', 'Telegram Settings')}</span>
             </button>
             <button
               type="button"
               onClick={() => onOpenMonitorSubTab('cluster')}
               className="neo-btn-primary px-3 py-1.5 text-xs font-bold rounded-xl whitespace-nowrap shrink-0"
             >
-              Kelola Server ({clusterNodes.length})
+              {pick(`Kelola Server (${clusterNodes.length})`, `Manage Servers (${clusterNodes.length})`)}
             </button>
           </div>
         </div>
@@ -321,9 +337,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             const m = node.metrics;
             const statusText =
               node.status === 'critical'
-                ? 'Melebihi Batas'
+                ? pick('Melebihi Batas', 'Critical')
                 : node.status === 'warning'
-                ? 'Mendekati Limit'
+                ? pick('Mendekati Limit', 'Warning')
                 : node.status === 'offline'
                 ? 'Offline'
                 : 'Online';
@@ -349,7 +365,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       {node.name}
                     </p>
                     <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                      {node.region} · {node.mode === 'local' ? 'Host Lokal' : node.mode.toUpperCase()}
+                      {node.region} · {node.mode === 'local' ? pick('Host Lokal', 'Local Host') : node.mode.toUpperCase()}
                       {getPrimaryLocalIp(m) ? ` · ${getPrimaryLocalIp(m)}` : ''}
                     </p>
                   </div>
