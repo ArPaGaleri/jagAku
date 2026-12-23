@@ -2,6 +2,7 @@
 
 **English** | [Bahasa Indonesia](./README.id.md)
 
+[![Version](https://img.shields.io/badge/Version-v1.0-18181b.svg)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C518.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B%20%7C%2022%2B-339933.svg)](https://nodejs.org/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](./docker-compose.yml)

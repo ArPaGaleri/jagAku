@@ -1,4 +1,5 @@
 import React from 'react';
+import { APP_VERSION } from '../version';
 
 interface BrandMarkProps {
   size?: 'sm' | 'md' | 'lg';
@@ -41,7 +42,10 @@ export const BrandMark: React.FC<BrandMarkProps> = ({ size = 'md' }) => {
   );
 };
 
-export const BrandLogo: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => {
+export const BrandLogo: React.FC<{ size?: 'sm' | 'md'; showVersion?: boolean }> = ({
+  size = 'md',
+  showVersion = true,
+}) => {
   const textCls = size === 'sm' ? 'text-lg' : 'text-xl';
 
   return (
@@ -52,6 +56,11 @@ export const BrandLogo: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'md' }) => 
       >
         jag<span className="text-[#D99B00] dark:text-[#F5C518]">Aku</span>
       </span>
+      {showVersion && (
+        <span className="px-1.5 py-0.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800/90 text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 leading-none">
+          {APP_VERSION}
+        </span>
+      )}
     </span>
   );
 };

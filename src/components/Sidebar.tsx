@@ -18,6 +18,7 @@ import type { NavTab } from './TopBar';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAControls';
 import { useI18n } from '../i18n';
+import { APP_VERSION } from '../version';
 import type { SystemMetrics } from '../types/system';
 import { formatBytes, formatDuration, getPrimaryLocalIp } from '../utils/format';
 
@@ -325,6 +326,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {metrics?.dockerMode === 'socket'
                   ? 'Engine Socket'
                   : pick('Mode Lokal', 'Local Mode')}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>{pick('Versi', 'Version')}</span>
+              <span className="font-mono font-bold text-zinc-900 dark:text-[#F5C518]">
+                {APP_VERSION}
               </span>
             </div>
           </div>
