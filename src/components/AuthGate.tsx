@@ -3,6 +3,7 @@ import { Eye, EyeOff, Languages, Lock, ShieldCheck, Sun, Moon, AlertTriangle } f
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAControls';
 import { useI18n } from '../i18n';
+import { APP_VERSION } from '../version';
 
 interface AuthGateProps {
   initialized: boolean;
@@ -279,6 +280,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </div>
 
       <p className="text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+        <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
+          jagAku {APP_VERSION}
+        </span>{' '}
+        ·{' '}
         {pick(
           'Sesi dikelola secara aman menggunakan token terenkripsi di memori browser.',
           'Sessions are secured with signed tokens stored in browser storage.'
