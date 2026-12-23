@@ -39,7 +39,7 @@
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/<your-username>/jagaku.git
+   git clone https://github.com/ArPaGaleri/jagAku.git
    cd jagaku
    ```
 
@@ -72,7 +72,7 @@
 ### Steps
 1. Clone and install dependencies:
    ```bash
-   git clone https://github.com/<your-username>/jagaku.git
+   git clone https://github.com/ArPaGaleri/jagAku.git
    cd jagaku
    npm ci
    ```
