@@ -72,28 +72,32 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen jagaku-canvas flex flex-col justify-between p-4 sm:p-8 text-zinc-900 dark:text-zinc-100">
-      <div className="max-w-4xl w-full mx-auto flex items-center justify-between gap-2">
-        <BrandLogo size="md" />
-        <div className="flex items-center gap-2">
-          <PWAInstallButton compact />
+    <div className="min-h-screen jagaku-canvas overflow-x-clip flex flex-col justify-between p-4 sm:p-8 text-zinc-900 dark:text-zinc-100">
+      <div className="max-w-4xl w-full mx-auto flex items-center justify-between gap-2 min-w-0">
+        <BrandLogo size="md" compactMobile />
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="hidden sm:inline-flex">
+            <PWAInstallButton compact />
+          </div>
           <button
             type="button"
             onClick={toggleLang}
             title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
             aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
-            className="neo-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold"
+            className="neo-btn-secondary inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
           >
-            <Languages className="w-3.5 h-3.5" />
+            <Languages className="hidden sm:inline w-3.5 h-3.5" />
             <span>{lang.toUpperCase()}</span>
           </button>
           <button
             type="button"
             onClick={onToggleDarkMode}
-            className="neo-btn-secondary inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold"
+            title={darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
+            aria-label={darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
+            className="neo-btn-secondary inline-flex items-center justify-center sm:gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0"
           >
-            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>
+            {darkMode ? <Sun className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Moon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+            <span className="hidden sm:inline">
               {darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
             </span>
           </button>

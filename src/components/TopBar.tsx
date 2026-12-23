@@ -146,12 +146,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [notifOpen]);
 
   return (
-    <header className="sticky top-0 z-30 h-16 bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-4 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
-      <div className="flex items-center gap-3 shrink-0">
+    <header className="sticky top-0 z-30 h-16 w-full max-w-full bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
+      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          className="lg:hidden p-2 -ml-2 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          className="lg:hidden p-1.5 sm:p-2 -ml-1 sm:-ml-2 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] shrink-0"
           aria-label={pick('Buka menu navigasi', 'Open navigation menu')}
         >
           <Menu className="w-5 h-5" />
@@ -162,9 +162,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             e.preventDefault();
             onSelectTab('overview');
           }}
-          className="inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] rounded-lg"
+          className="inline-flex items-center whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] rounded-lg"
         >
-          <BrandLogo size="md" />
+          <BrandLogo size="md" compactMobile />
         </a>
       </div>
 
@@ -191,16 +191,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        <PWAInstallButton compact />
+      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        <div className="hidden sm:inline-flex">
+          <PWAInstallButton compact />
+        </div>
         <button
           type="button"
           onClick={onOpenAddServer}
-          className="neo-btn-primary inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+          title={pick('Tambah Server', 'Add Server')}
+          aria-label={pick('Tambah Server', 'Add Server')}
+          className="neo-btn-primary inline-flex items-center justify-center sm:gap-1.5 p-1.5 sm:px-4 sm:py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
         >
-          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+          <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
           <span className="hidden sm:inline">{pick('Tambah Server', 'Add Server')}</span>
-          <span className="sm:hidden">{pick('Server', 'Server')}</span>
         </button>
 
         <button
@@ -208,9 +211,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={toggleLang}
           title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
           aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
-          className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          className="neo-btn-secondary inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
         >
-          <Languages className="w-3.5 h-3.5" />
+          <Languages className="hidden sm:inline w-3.5 h-3.5" />
           <span>{lang.toUpperCase()}</span>
         </button>
 
@@ -234,7 +237,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? pick('Bisukan suara alert web', 'Mute web alert sound')
                 : pick('Aktifkan suara alert web', 'Enable web alert sound')
             }
-            className={`p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+            className={`p-1.5 sm:p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
               soundEnabled
                 ? 'neo-btn-secondary text-zinc-800 dark:text-zinc-200'
                 : 'border-2 border-zinc-300 dark:border-zinc-700 text-zinc-400 dark:text-zinc-500 bg-zinc-100/70 dark:bg-zinc-900/60'
@@ -254,7 +257,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => setNotifOpen((prev) => !prev)}
             aria-label={pick('Notifikasi server & login SSH', 'Server & SSH login notifications')}
             aria-expanded={notifOpen}
-            className="relative neo-btn-secondary p-2 rounded-xl text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+            className="relative neo-btn-secondary p-1.5 sm:p-2 rounded-xl text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
           >
             {unreadCount > 0 ? (
               <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />

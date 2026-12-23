@@ -3404,7 +3404,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   const activeTimestamps = activeHistory.map((h) => h.timestamp);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Header + Segmented View Controls */}
       <div className="space-y-4">
         <div>
@@ -3423,8 +3423,8 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="w-full sm:w-auto overflow-x-auto max-w-full pb-1 scrollbar-none">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+          <div className="w-full min-w-0 sm:w-auto overflow-x-auto max-w-full pb-1 scrollbar-none">
             <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-[#18191e] border-2 border-zinc-900 dark:border-zinc-700 rounded-xl shadow-[2px_2px_0px_#18181b]">
               <button
                 type="button"

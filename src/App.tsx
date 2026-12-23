@@ -687,7 +687,7 @@ export default function App() {
   ).length;
 
   return (
-    <div className="min-h-screen flex jagaku-canvas text-zinc-900 dark:text-zinc-100">
+    <div className="min-h-screen flex jagaku-canvas overflow-x-clip text-zinc-900 dark:text-zinc-100">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={(tab) => handleNavigate(tab)}
@@ -728,7 +728,7 @@ export default function App() {
         onLogout={() => void handleLogout()}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 max-w-full flex flex-col">
         <TopBar
           activeTab={activeTab}
           monitorSubTab={monitorSubTab}
@@ -763,8 +763,8 @@ export default function App() {
           onTestSound={() => handleTestSound('warning')}
         />
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-7xl w-full mx-auto">
-          <div key={activeTab} className="animate-[fadeIn_160ms_ease-out]">
+        <main className="flex-1 min-w-0 px-3 sm:px-6 lg:px-8 py-5 lg:py-8 max-w-7xl w-full mx-auto">
+          <div key={activeTab} className="min-w-0 animate-[fadeIn_160ms_ease-out]">
             {activeTab === 'overview' && (
               <OverviewView
                 metrics={metrics}

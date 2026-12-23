@@ -3,11 +3,12 @@ import { APP_VERSION } from '../version';
 
 interface BrandMarkProps {
   size?: 'sm' | 'md' | 'lg';
+  className?: string;
 }
 
-export const BrandMark: React.FC<BrandMarkProps> = ({ size = 'md' }) => {
+export const BrandMark: React.FC<BrandMarkProps> = ({ size = 'md', className }) => {
   const dim =
-    size === 'sm' ? 'w-7 h-7' : size === 'lg' ? 'w-11 h-11' : 'w-8 h-8';
+    className ?? (size === 'sm' ? 'w-7 h-7' : size === 'lg' ? 'w-11 h-11' : 'w-8 h-8');
 
   return (
     <svg
@@ -42,22 +43,38 @@ export const BrandMark: React.FC<BrandMarkProps> = ({ size = 'md' }) => {
   );
 };
 
-export const BrandLogo: React.FC<{ size?: 'sm' | 'md'; showVersion?: boolean }> = ({
-  size = 'md',
-  showVersion = true,
-}) => {
-  const textCls = size === 'sm' ? 'text-lg' : 'text-xl';
+export const BrandLogo: React.FC<{
+  size?: 'sm' | 'md';
+  showVersion?: boolean;
+  compactMobile?: boolean;
+}> = ({ size = 'md', showVersion = true, compactMobile = false }) => {
+  const textCls = compactMobile
+    ? 'text-base sm:text-xl'
+    : size === 'sm'
+    ? 'text-lg'
+    : 'text-xl';
 
   return (
-    <span className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
-      <BrandMark size={size} />
+    <span
+      className={`inline-flex items-center whitespace-nowrap shrink-0 ${
+        compactMobile ? 'gap-1.5 sm:gap-2.5' : 'gap-2.5'
+      }`}
+    >
+      <BrandMark
+        size={size}
+        className={compactMobile ? 'w-7 h-7 sm:w-8 sm:h-8' : undefined}
+      />
       <span
         className={`font-display ${textCls} font-extrabold tracking-tight text-zinc-950 dark:text-zinc-50`}
       >
         jag<span className="text-[#D99B00] dark:text-[#F5C518]">Aku</span>
       </span>
       {showVersion && (
-        <span className="px-1.5 py-0.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800/90 text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 leading-none">
+        <span
+          className={`${
+            compactMobile ? 'hidden sm:inline-flex' : 'inline-flex'
+          } px-1.5 py-0.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800/90 text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300 leading-none`}
+        >
           {APP_VERSION}
         </span>
       )}
