@@ -1,0 +1,17 @@
+services:
+  jagaku:
+    build: .
+    container_name: jagaku-hub
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+      - ./cloud-storage:/app/cloud-storage
+      # Uncomment below only if you want jagAku to manage Docker containers on this host:
+      # - /var/run/docker.sock:/var/run/docker.sock:ro

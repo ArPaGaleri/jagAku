@@ -1,0 +1,1868 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import https from 'node:https';
+import path from 'node:path';
+import type {
+  AlertEvent,
+  GlobalAlertThresholds,
+  ServerNodeSummary,
+  TelegramAlertConfigDTO,
+} from '../src/types/system.ts';
+import { formatAlertNotificationTitle, resolveAlertDeepLink } from '../src/utils/format.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const ALERTS_FILE = path.join(DATA_DIR, 'alerts.json');
+const MAX_HISTORY = 60;
+
+const DEFAULT_TIMEZONE = process.env.TZ?.trim() || 'Asia/Jakarta';
+
+interface StoredAlertConfig {
+  enabled: boolean;
+  botToken: string;
+  chatId: string;
+  messageThreadId: string;
+  timezone: string;
+  offlineAlertedNodes: Record<string, boolean>;
+  globalThresholds: GlobalAlertThresholds;
+  history: AlertEvent[];
+}
+
+const DEFAULT_THRESHOLDS: GlobalAlertThresholds = {
+  cpuPercent: 85,
+  memoryPercent: 85,
+  storagePercent: 90,
+  tempCelsius: 80,
+  bandwidthMbps: 0,
+  loadAvg1m: 0,
+  batteryPercent: 25,
+  offlineAlert: true,
+  recoveryAlert: true,
+  powerAlert: true,
+  loginAlert: true,
+  cooldownMinutes: 10,
+  consecutiveChecks: 3,
+};
+
+let cachedConfig: StoredAlertConfig | null = null;
+let alertWriteChain: Promise<unknown> = Promise.resolve();
+let alertEvalChain: Promise<unknown> = Promise.resolve();
+
+const TELEGRAM_DEDUPE_WINDOW_MS = 5000;
+const recentTelegramDispatches = new Map<string, number>();
+const recentEventDispatches = new Map<string, number>();
+
+function withAlertLock<T>(task: () => Promise<T>): Promise<T> {
+  const next = alertWriteChain.then(task, task);
+  alertWriteChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function withAlertEvalLock<T>(task: () => Promise<T>): Promise<T> {
+  const next = alertEvalChain.then(task, task);
+  alertEvalChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function claimEventDispatchSlot(key: string, windowMs = TELEGRAM_DEDUPE_WINDOW_MS): boolean {
+  const now = Date.now();
+  for (const [k, ts] of recentEventDispatches.entries()) {
+    if (now - ts > 60_000) recentEventDispatches.delete(k);
+  }
+  const prev = recentEventDispatches.get(key);
+  if (prev && now - prev < windowMs) {
+    return false;
+  }
+  recentEventDispatches.set(key, now);
+  return true;
+}
+
+function hasRecentEventDispatch(key: string, windowMs: number): boolean {
+  const prev = recentEventDispatches.get(key);
+  return Boolean(prev && Date.now() - prev < windowMs);
+}
+
+interface MetricAlertTracker {
+  streak: number;
+  inAlert: boolean;
+  lastSentAt: number;
+  lastSampleTs?: number;
+  firstBreachAt?: number;
+}
+
+// Key: `${nodeId}:${metric}`
+const alertTrackers = new Map<string, MetricAlertTracker>();
+
+function computeRollingWindowAvg(
+  history: ServerNodeSummary['history'],
+  selector: (p: ServerNodeSummary['history'][number]) => number,
+  windowMs: number,
+  fallbackValue: number,
+  referenceTs: number
+): { value: number; isAveraged: boolean } {
+  if (!Array.isArray(history) || history.length === 0) {
+    return { value: fallbackValue, isAveraged: false };
+  }
+  const cutoff = referenceTs - windowMs;
+  const recent = history.filter((p) => p.timestamp >= cutoff && p.timestamp <= referenceTs + 5000);
+  if (recent.length < 2) {
+    return { value: fallbackValue, isAveraged: false };
+  }
+  const avg = recent.reduce((acc, p) => acc + selector(p), 0) / recent.length;
+  return { value: Number(avg.toFixed(1)), isAveraged: true };
+}
+
+function clampPercent(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(10, Math.min(100, Math.round(num)));
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Number(Math.max(min, Math.min(max, num)).toFixed(1));
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function isValidIanaTimeZone(tz: string): boolean {
+  const clean = tz.trim();
+  if (!clean) return false;
+  try {
+    new Intl.DateTimeFormat('id-ID', { timeZone: clean });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeTimeZone(raw: unknown, fallback = 'Asia/Jakarta'): string {
+  const safeFallback = isValidIanaTimeZone(fallback) ? fallback : 'Asia/Jakarta';
+  if (typeof raw !== 'string') return safeFallback;
+  const trimmed = raw.trim();
+  return isValidIanaTimeZone(trimmed) ? trimmed : safeFallback;
+}
+
+function maskToken(token: string): string {
+  if (!token) return '';
+  if (token.length <= 8) return '••••••••';
+  return `${token.slice(0, 4)}••••••${token.slice(-4)}`;
+}
+
+async function readAlertConfig(): Promise<StoredAlertConfig> {
+  try {
+    const raw = await fs.readFile(ALERTS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredAlertConfig>;
+    const rawOfflineMap = parsed.offlineAlertedNodes;
+    const offlineAlertedNodes: Record<string, boolean> = {};
+    if (rawOfflineMap && typeof rawOfflineMap === 'object' && !Array.isArray(rawOfflineMap)) {
+      for (const [k, v] of Object.entries(rawOfflineMap)) {
+        if (v === true && k) offlineAlertedNodes[k] = true;
+      }
+    }
+
+    cachedConfig = {
+      enabled: Boolean(parsed.enabled),
+      botToken: typeof parsed.botToken === 'string' ? parsed.botToken : '',
+      chatId: typeof parsed.chatId === 'string' ? parsed.chatId : '',
+      messageThreadId: typeof parsed.messageThreadId === 'string' ? parsed.messageThreadId : '',
+      timezone: normalizeTimeZone(parsed.timezone, DEFAULT_TIMEZONE),
+      offlineAlertedNodes,
+      globalThresholds: {
+        cpuPercent: clampPercent(parsed.globalThresholds?.cpuPercent, DEFAULT_THRESHOLDS.cpuPercent),
+        memoryPercent: clampPercent(
+          parsed.globalThresholds?.memoryPercent,
+          DEFAULT_THRESHOLDS.memoryPercent
+        ),
+        storagePercent: clampPercent(
+          parsed.globalThresholds?.storagePercent,
+          DEFAULT_THRESHOLDS.storagePercent
+        ),
+        tempCelsius: clampInt(
+          parsed.globalThresholds?.tempCelsius,
+          0,
+          120,
+          DEFAULT_THRESHOLDS.tempCelsius
+        ),
+        bandwidthMbps: clampInt(
+          parsed.globalThresholds?.bandwidthMbps,
+          0,
+          100000,
+          DEFAULT_THRESHOLDS.bandwidthMbps
+        ),
+        loadAvg1m: clampFloat(
+          parsed.globalThresholds?.loadAvg1m,
+          0,
+          500,
+          DEFAULT_THRESHOLDS.loadAvg1m
+        ),
+        batteryPercent: clampInt(
+          parsed.globalThresholds?.batteryPercent,
+          0,
+          95,
+          DEFAULT_THRESHOLDS.batteryPercent
+        ),
+        offlineAlert:
+          typeof parsed.globalThresholds?.offlineAlert === 'boolean'
+            ? parsed.globalThresholds.offlineAlert
+            : DEFAULT_THRESHOLDS.offlineAlert,
+        recoveryAlert:
+          typeof parsed.globalThresholds?.recoveryAlert === 'boolean'
+            ? parsed.globalThresholds.recoveryAlert
+            : DEFAULT_THRESHOLDS.recoveryAlert,
+        powerAlert:
+          typeof parsed.globalThresholds?.powerAlert === 'boolean'
+            ? parsed.globalThresholds.powerAlert
+            : DEFAULT_THRESHOLDS.powerAlert,
+        loginAlert:
+          typeof parsed.globalThresholds?.loginAlert === 'boolean'
+            ? parsed.globalThresholds.loginAlert
+            : DEFAULT_THRESHOLDS.loginAlert,
+        cooldownMinutes: clampInt(
+          parsed.globalThresholds?.cooldownMinutes,
+          1,
+          1440,
+          DEFAULT_THRESHOLDS.cooldownMinutes
+        ),
+        consecutiveChecks: clampInt(
+          parsed.globalThresholds?.consecutiveChecks,
+          1,
+          20,
+          DEFAULT_THRESHOLDS.consecutiveChecks
+        ),
+      },
+      history: Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_HISTORY) : [],
+    };
+    return cachedConfig;
+  } catch {
+    cachedConfig = {
+      enabled: false,
+      botToken: '',
+      chatId: '',
+      messageThreadId: '',
+      timezone: normalizeTimeZone(DEFAULT_TIMEZONE, 'Asia/Jakarta'),
+      offlineAlertedNodes: {},
+      globalThresholds: { ...DEFAULT_THRESHOLDS },
+      history: [],
+    };
+    return cachedConfig;
+  }
+}
+
+async function persistAlertConfig(config: StoredAlertConfig): Promise<void> {
+  cachedConfig = config;
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(ALERTS_FILE, JSON.stringify(config, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+}
+
+async function setNodeOfflineAlertState(nodeId: string, isOffline: boolean): Promise<void> {
+  return withAlertLock(async () => {
+    const config = await readAlertConfig();
+    const currentlySet = Boolean(config.offlineAlertedNodes[nodeId]);
+    if (currentlySet === isOffline) return;
+    const nextMap = { ...config.offlineAlertedNodes };
+    if (isOffline) {
+      nextMap[nodeId] = true;
+    } else {
+      delete nextMap[nodeId];
+    }
+    await persistAlertConfig({
+      ...config,
+      offlineAlertedNodes: nextMap,
+    });
+  });
+}
+
+function stripQuotes(val: string | undefined): string {
+  return (val ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
+function getEffectiveCredentials(config: StoredAlertConfig): {
+  botToken: string;
+  chatId: string;
+  messageThreadId: string;
+  envConfigured: boolean;
+} {
+  const envToken = stripQuotes(process.env.TELEGRAM_BOT_TOKEN).replace(/^bot/i, '');
+  const envChatId = stripQuotes(process.env.TELEGRAM_CHAT_ID);
+  const envTopicId =
+    stripQuotes(process.env.TELEGRAM_TOPIC_ID) ||
+    stripQuotes(process.env.TELEGRAM_MESSAGE_THREAD_ID);
+  return {
+    botToken: envToken || config.botToken,
+    chatId: envChatId || config.chatId,
+    messageThreadId: envTopicId || config.messageThreadId,
+    envConfigured: Boolean(envToken && envChatId),
+  };
+}
+
+export async function getAlertConfigDTO(): Promise<TelegramAlertConfigDTO> {
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+  return {
+    enabled: config.enabled,
+    hasBotToken: creds.botToken.length > 0,
+    botTokenPreview: maskToken(creds.botToken),
+    envConfigured: creds.envConfigured,
+    chatId: creds.chatId,
+    messageThreadId: creds.messageThreadId,
+    timezone: config.timezone,
+    globalThresholds: { ...config.globalThresholds },
+  };
+}
+
+export async function getAlertHistory(): Promise<AlertEvent[]> {
+  const config = await readAlertConfig();
+  return [...config.history];
+}
+
+export async function clearAlertHistory(): Promise<void> {
+  return withAlertLock(async () => {
+    const config = await readAlertConfig();
+    await persistAlertConfig({
+      ...config,
+      history: [],
+    });
+  });
+}
+
+export async function updateAlertConfig(payload: {
+  enabled?: boolean;
+  botToken?: string;
+  clearBotToken?: boolean;
+  chatId?: string;
+  messageThreadId?: string;
+  timezone?: string;
+  globalThresholds?: Partial<GlobalAlertThresholds>;
+}): Promise<TelegramAlertConfigDTO> {
+  return withAlertLock(async () => {
+    const current = await readAlertConfig();
+
+  let nextBotToken = current.botToken;
+  if (payload.clearBotToken) {
+    nextBotToken = '';
+  } else if (typeof payload.botToken === 'string' && payload.botToken.trim().length > 0) {
+    const trimmed = payload.botToken.trim().replace(/^bot/i, '');
+    if (!/^\d{5,25}:[A-Za-z0-9_-]{15,60}$/.test(trimmed)) {
+      throw new Error('Format Bot Token Telegram tidak valid (contoh: 123456789:ABCdef...).');
+    }
+    nextBotToken = trimmed;
+  }
+
+  let nextChatId = current.chatId;
+  if (typeof payload.chatId === 'string') {
+    const trimmedChat = payload.chatId.trim();
+    if (trimmedChat && !/^-?\d{3,25}$|^@[A-Za-z0-9_]{4,}$/.test(trimmedChat)) {
+      throw new Error('Format Chat ID Telegram tidak valid (angka ID seperti 123456789, ID grup -100..., atau @username channel).');
+    }
+    nextChatId = trimmedChat;
+  }
+
+  let nextMessageThreadId = current.messageThreadId;
+  if (typeof payload.messageThreadId === 'string') {
+    const trimmedThread = payload.messageThreadId.trim();
+    if (trimmedThread && !/^\d{1,15}$/.test(trimmedThread)) {
+      throw new Error('Format Topic ID / Message Thread ID Telegram harus berupa angka.');
+    }
+    nextMessageThreadId = trimmedThread;
+  }
+
+  let nextTimezone = current.timezone;
+  if (typeof payload.timezone === 'string' && payload.timezone.trim().length > 0) {
+    const trimmedTz = payload.timezone.trim();
+    if (!isValidIanaTimeZone(trimmedTz)) {
+      throw new Error(`Zona waktu "${trimmedTz}" tidak valid. Gunakan format IANA seperti Asia/Jakarta atau UTC.`);
+    }
+    nextTimezone = trimmedTz;
+  }
+
+  const g = payload.globalThresholds ?? {};
+  const nextThresholds: GlobalAlertThresholds = {
+    cpuPercent: clampPercent(g.cpuPercent, current.globalThresholds.cpuPercent),
+    memoryPercent: clampPercent(g.memoryPercent, current.globalThresholds.memoryPercent),
+    storagePercent: clampPercent(g.storagePercent, current.globalThresholds.storagePercent),
+    tempCelsius: clampInt(g.tempCelsius, 0, 120, current.globalThresholds.tempCelsius),
+    bandwidthMbps: clampInt(g.bandwidthMbps, 0, 100000, current.globalThresholds.bandwidthMbps),
+    loadAvg1m: clampFloat(g.loadAvg1m, 0, 500, current.globalThresholds.loadAvg1m),
+    batteryPercent: clampInt(g.batteryPercent, 0, 95, current.globalThresholds.batteryPercent),
+    offlineAlert:
+      typeof g.offlineAlert === 'boolean'
+        ? g.offlineAlert
+        : current.globalThresholds.offlineAlert,
+    recoveryAlert:
+      typeof g.recoveryAlert === 'boolean'
+        ? g.recoveryAlert
+        : current.globalThresholds.recoveryAlert,
+    powerAlert:
+      typeof g.powerAlert === 'boolean' ? g.powerAlert : current.globalThresholds.powerAlert,
+    loginAlert:
+      typeof g.loginAlert === 'boolean' ? g.loginAlert : current.globalThresholds.loginAlert,
+    cooldownMinutes: clampInt(
+      g.cooldownMinutes,
+      1,
+      1440,
+      current.globalThresholds.cooldownMinutes
+    ),
+    consecutiveChecks: clampInt(
+      g.consecutiveChecks,
+      1,
+      20,
+      current.globalThresholds.consecutiveChecks
+    ),
+  };
+
+  const next: StoredAlertConfig = {
+    ...current,
+    enabled: typeof payload.enabled === 'boolean' ? payload.enabled : current.enabled,
+    botToken: nextBotToken,
+    chatId: nextChatId,
+    messageThreadId: nextMessageThreadId,
+    timezone: nextTimezone,
+    globalThresholds: nextThresholds,
+  };
+
+    await persistAlertConfig(next);
+    return getAlertConfigDTO();
+  });
+}
+
+function postTelegramIpv4(
+  apiPath: string,
+  bodyJson: string
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: 'api.telegram.org',
+        port: 443,
+        path: apiPath,
+        method: 'POST',
+        family: 4,
+        timeout: 8000,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyJson, 'utf8'),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Telegram request timeout (IPv4)'));
+    });
+    req.on('error', reject);
+    req.write(bodyJson);
+    req.end();
+  });
+}
+
+function buildTelegramDedupeKey(
+  cleanToken: string,
+  cleanChatId: string,
+  cleanThreadId: string,
+  htmlText: string
+): string {
+  const normalizedBody = htmlText
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('• <b>Waktu:</b>'))
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .trim();
+  return crypto
+    .createHash('sha256')
+    .update(`${cleanToken}|${cleanChatId}|${cleanThreadId}|${normalizedBody}`)
+    .digest('hex');
+}
+
+async function dispatchTelegramHtml(
+  botToken: string,
+  chatId: string,
+  htmlText: string,
+  messageThreadId?: string
+): Promise<{ sent: boolean; statusText: string; deduplicated?: boolean }> {
+  const cleanToken = botToken.trim().replace(/^bot/i, '');
+  const cleanChatId = chatId.trim();
+  const cleanThreadId = (messageThreadId ?? '').trim();
+  if (!cleanToken || !cleanChatId) {
+    return {
+      sent: false,
+      statusText: 'Bot Token atau Chat ID belum dikonfigurasi',
+    };
+  }
+
+  // Global 5-second deduplication: check & claim slot synchronously before any async I/O
+  const now = Date.now();
+  for (const [k, ts] of recentTelegramDispatches.entries()) {
+    if (now - ts > 60_000) recentTelegramDispatches.delete(k);
+  }
+  const dedupeKey = buildTelegramDedupeKey(cleanToken, cleanChatId, cleanThreadId, htmlText);
+  const prevDispatchedAt = recentTelegramDispatches.get(dedupeKey);
+  if (prevDispatchedAt && now - prevDispatchedAt < TELEGRAM_DEDUPE_WINDOW_MS) {
+    return {
+      sent: false,
+      deduplicated: true,
+      statusText: 'Duplikat ditahan (< 5 detik)',
+    };
+  }
+  recentTelegramDispatches.set(dedupeKey, now);
+
+  const payload: Record<string, unknown> = {
+    chat_id: cleanChatId,
+    text: htmlText,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (cleanThreadId.length > 0) {
+    const threadNum = Number(cleanThreadId);
+    if (Number.isInteger(threadNum)) {
+      payload.message_thread_id = threadNum;
+    }
+  }
+
+  const bodyJson = JSON.stringify(payload);
+  const safeTokenPath = /^\d{5,25}:[A-Za-z0-9_-]{15,60}$/.test(cleanToken)
+    ? cleanToken
+    : encodeURIComponent(cleanToken);
+  const apiPath = `/bot${safeTokenPath}/sendMessage`;
+  // Strictly hardcode Telegram Bot API origin to prevent SSRF
+  const apiUrl = `https://api.telegram.org${apiPath}`;
+
+  try {
+    let statusCode = 0;
+    let rawBody = '';
+
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyJson,
+        signal: AbortSignal.timeout(8000),
+      });
+      statusCode = response.status;
+      rawBody = await response.text();
+    } catch {
+      // Fallback to explicit IPv4 socket (avoids broken IPv6 routes on some Proxmox/LXC hosts)
+      const ipv4Res = await postTelegramIpv4(apiPath, bodyJson);
+      statusCode = ipv4Res.statusCode;
+      rawBody = ipv4Res.body;
+    }
+
+    if (statusCode < 200 || statusCode >= 300) {
+      let detail = `HTTP ${statusCode}`;
+      try {
+        const errJson = JSON.parse(rawBody) as { description?: string };
+        if (errJson.description) {
+          detail = errJson.description;
+        }
+      } catch {
+        // ignore JSON parse failure
+      }
+      console.warn(`[jagaku-telegram] Gagal kirim (${detail}) ke chat ${cleanChatId}`);
+      return {
+        sent: false,
+        statusText: `Gagal Telegram: ${detail}`,
+      };
+    }
+
+    recentTelegramDispatches.set(dedupeKey, Date.now());
+    return {
+      sent: true,
+      statusText: 'Terkirim ke Telegram',
+    };
+  } catch (err) {
+    const rawMsg = (err as Error).message || 'Kesalahan jaringan';
+    // Ensure bot token can never leak in error string
+    const safeMsg = rawMsg.split(cleanToken).join('[REDACTED]');
+    console.warn(`[jagaku-telegram] Gagal koneksi: ${safeMsg}`);
+    return {
+      sent: false,
+      statusText: `Gagal koneksi Telegram: ${safeMsg}`,
+    };
+  }
+}
+
+import {
+  getPwaPushStatus,
+  sendPushToAllSubscribers,
+  type PwaPushPayload,
+} from './pushService.ts';
+
+async function broadcastAlertToPwa(event: AlertEvent, timezone: string): Promise<number> {
+  try {
+    const formattedTime = formatAlertTime(timezone, new Date(event.timestamp));
+    const title = formatAlertNotificationTitle(event);
+    const target = resolveAlertDeepLink(event);
+
+    const payload: PwaPushPayload = {
+      title,
+      body: `${event.message}\n• Waktu: ${formattedTime}`,
+      tag: `jagaku-alert-${event.id}`,
+      url: target.url,
+      severity: event.severity,
+      timestamp: event.timestamp,
+      nodeName: event.nodeName,
+      nodeId: target.nodeId,
+      monitorId: target.monitorId,
+      metric: event.metric,
+    };
+
+    const res = await sendPushToAllSubscribers(payload);
+    return res.sent;
+  } catch (err) {
+    console.warn('[jagaku-push] Gagal broadcast Web Push ke PWA:', (err as Error).message);
+    return 0;
+  }
+}
+
+async function appendAlertEvent(event: AlertEvent): Promise<void> {
+  return withAlertLock(async () => {
+    const config = await readAlertConfig();
+    const nextHistory = [event, ...config.history].slice(0, MAX_HISTORY);
+    await persistAlertConfig({
+      ...config,
+      history: nextHistory,
+    });
+    // Asynchronously dispatch Web Push to all subscribed PWA devices without blocking file save
+    void broadcastAlertToPwa(event, config.timezone).then((sentCount) => {
+      if (sentCount > 0) {
+        event.pwaDeliveredCount = sentCount;
+      }
+    });
+  });
+}
+
+export async function sendTestPwaNotification(): Promise<AlertEvent> {
+  const config = await readAlertConfig();
+  const pushStatus = await getPwaPushStatus();
+
+  if (pushStatus.subscriptionCount === 0) {
+    throw new Error(
+      'Belum ada perangkat PWA yang terdaftar. Buka jagAku di PWA atau browser dan klik "Aktifkan Notifikasi PWA" terlebih dahulu.'
+    );
+  }
+
+  const timeStr = formatAlertTime(config.timezone);
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: 'pwa-cluster',
+    nodeName: 'jagAku PWA',
+    metric: 'test',
+    severity: 'info',
+    valueLabel: 'Tes PWA Push',
+    thresholdLabel: `${pushStatus.subscriptionCount} Perangkat`,
+    message: `Pengujian pengiriman notifikasi Web Push ke ${pushStatus.subscriptionCount} perangkat PWA yang terdaftar.`,
+    telegramSent: false,
+    telegramStatus: `Terkirim ke PWA (${pushStatus.subscriptionCount} perangkat)`,
+  };
+
+  const payload: PwaPushPayload = {
+    title: `🟡 jagAku — Tes Notifikasi PWA`,
+    body: `Tes notifikasi berhasil terkirim ke perangkat ini!\n• Waktu: ${timeStr}`,
+    tag: `jagaku-test-${Date.now()}`,
+    url: '/?open=alerts',
+    severity: 'info',
+    timestamp: event.timestamp,
+    nodeName: event.nodeName,
+    metric: event.metric,
+  };
+
+  const pushResult = await sendPushToAllSubscribers(payload, { ignoreDisabled: true });
+  event.pwaDeliveredCount = pushResult.sent;
+
+  if (pushResult.sent === 0 && pushResult.failed > 0) {
+    throw new Error('Gagal mengirim Web Push ke perangkat PWA yang terdaftar.');
+  }
+
+  await appendAlertEvent(event);
+  return event;
+}
+
+function formatAlertTime(timeZone: string, date = new Date()): string {
+  return date.toLocaleString('id-ID', {
+    timeZone: normalizeTimeZone(timeZone),
+    hour12: false,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZoneName: 'short',
+  });
+}
+
+export async function sendTestTelegramNotification(params?: {
+  botToken?: string;
+  chatId?: string;
+  messageThreadId?: string;
+}): Promise<AlertEvent> {
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+
+  const testBotToken = params?.botToken?.trim().replace(/^bot/i, '') || creds.botToken;
+  const testChatId = params?.chatId?.trim() || creds.chatId;
+  const testThreadId = params?.messageThreadId?.trim() || creds.messageThreadId;
+
+  if (!testBotToken || !testChatId) {
+    throw new Error('Silakan isi Bot Token dan Chat ID Telegram terlebih dahulu.');
+  }
+
+  const timeStr = formatAlertTime(config.timezone);
+  const html = [
+    `🟡 <b>jagAku Multi-Server Monitor</b>`,
+    `Tes koneksi notifikasi Telegram berhasil!`,
+    ``,
+    `• <b>Batas Default:</b> CPU ${config.globalThresholds.cpuPercent}% · RAM ${config.globalThresholds.memoryPercent}% · Disk ${config.globalThresholds.storagePercent}%`,
+    `• <b>Cooldown:</b> ${config.globalThresholds.cooldownMinutes} menit`,
+    `• <b>Zona Waktu:</b> ${escapeHtml(config.timezone)}`,
+    `• <b>Waktu:</b> ${escapeHtml(timeStr)}`,
+  ].join('\n');
+
+  const delivery = await dispatchTelegramHtml(testBotToken, testChatId, html, testThreadId);
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: 'cluster',
+    nodeName: 'jagAku Cluster',
+    metric: 'test',
+    severity: 'info',
+    valueLabel: 'Tes Koneksi',
+    thresholdLabel: '-',
+    message: 'Pengujian pengiriman notifikasi Telegram',
+    telegramSent: delivery.sent,
+    telegramStatus: delivery.statusText,
+  };
+  await appendAlertEvent(event);
+
+  if (!delivery.sent) {
+    throw new Error(delivery.statusText);
+  }
+  return event;
+}
+
+export async function simulateNodeLimitAlert(
+  node: ServerNodeSummary,
+  metricKind: 'cpu' | 'battery' | 'power' | 'login' = 'cpu'
+): Promise<AlertEvent> {
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+  const timeStr = formatAlertTime(config.timezone);
+
+  if (metricKind === 'battery') {
+    const batLimit = node.thresholds.useCustom
+      ? node.thresholds.batteryPercent ?? config.globalThresholds.batteryPercent
+      : config.globalThresholds.batteryPercent;
+    const targetLimit = batLimit > 0 ? batLimit : 25;
+    const simLevel = Math.max(5, Math.min(targetLimit - 1, 24));
+    const html = [
+      `🔋 <b>[SIMULASI] BATERAI SERVER RENDAH</b>`,
+      `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+      `Host: <code>${escapeHtml(node.metrics?.hostname ?? node.id)}</code>`,
+      ``,
+      `• <b>Sisa Baterai:</b> <b>${simLevel}%</b> (Discharging)`,
+      `• <b>Ambang Batas:</b> ≤ ${targetLimit}%`,
+      `• <b>Waktu:</b> ${escapeHtml(timeStr)}`,
+    ].join('\n');
+
+    const delivery =
+      creds.botToken && creds.chatId
+        ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+        : { sent: false, statusText: 'Simulasi dicatat (Telegram belum dikonfigurasi)' };
+
+    const event: AlertEvent = {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: node.id,
+      nodeName: node.name,
+      metric: 'battery',
+      severity: 'warning',
+      valueLabel: `${simLevel}% (Simulasi)`,
+      thresholdLabel: `≤ ${targetLimit}%`,
+      message: `[Simulasi] Baterai ${node.name} turun ke ${simLevel}% (batas ≤ ${targetLimit}%)`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    };
+    await appendAlertEvent(event);
+    return event;
+  }
+
+  if (metricKind === 'power') {
+    return dispatchNodePowerAlert({
+      nodeId: node.id,
+      nodeName: node.name,
+      region: node.region,
+      hostname: node.metrics?.hostname ?? node.id,
+      eventKind: 'startup',
+      detail: 'Simulasi notifikasi server nyala / shutdown',
+      force: true,
+    });
+  }
+
+  if (metricKind === 'login') {
+    return dispatchServerLoginAlert({
+      nodeId: node.id,
+      nodeName: node.name,
+      username: 'root',
+      sourceIp: '192.168.1.50',
+      method: 'SSH (Simulasi)',
+      force: true,
+    });
+  }
+
+  const limitCpu = node.thresholds.useCustom
+    ? node.thresholds.cpuPercent
+    : config.globalThresholds.cpuPercent;
+  const simulatedValue = Math.min(99.4, Math.max(limitCpu + 7.5, 92.4));
+
+  const html = [
+    `🚨 <b>[SIMULASI] BATAS RESOURCE TERCAPAI</b>`,
+    `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+    `Host: <code>${escapeHtml(node.metrics?.hostname ?? node.id)}</code>`,
+    ``,
+    `• <b>Metrik:</b> CPU Usage`,
+    `• <b>Nilai Saat Ini:</b> <b>${simulatedValue.toFixed(1)}%</b>`,
+    `• <b>Batas Maksimum:</b> ${limitCpu}%`,
+    `• <b>Waktu:</b> ${escapeHtml(timeStr)}`,
+  ].join('\n');
+
+  const delivery =
+    creds.botToken && creds.chatId
+      ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+      : { sent: false, statusText: 'Simulasi dicatat (Telegram belum dikonfigurasi)' };
+
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: node.id,
+    nodeName: node.name,
+    metric: 'cpu',
+    severity: 'critical',
+    valueLabel: `${simulatedValue.toFixed(1)}% (Simulasi)`,
+    thresholdLabel: `${limitCpu}%`,
+    message: `[Simulasi] CPU ${node.name} mencapai ${simulatedValue.toFixed(1)}% (batas ${limitCpu}%)`,
+    telegramSent: delivery.sent,
+    telegramStatus: delivery.statusText,
+  };
+  await appendAlertEvent(event);
+  return event;
+}
+
+export async function getEffectiveThresholdsForNode(
+  node: ServerNodeSummary
+): Promise<GlobalAlertThresholds> {
+  const config = await readAlertConfig();
+  if (!node.thresholds.useCustom) {
+    return { ...config.globalThresholds };
+  }
+  return {
+    ...config.globalThresholds,
+    cpuPercent: node.thresholds.cpuPercent,
+    memoryPercent: node.thresholds.memoryPercent,
+    storagePercent: node.thresholds.storagePercent,
+    tempCelsius: node.thresholds.tempCelsius ?? config.globalThresholds.tempCelsius,
+    bandwidthMbps: node.thresholds.bandwidthMbps ?? config.globalThresholds.bandwidthMbps,
+    loadAvg1m: node.thresholds.loadAvg1m ?? config.globalThresholds.loadAvg1m,
+    batteryPercent: node.thresholds.batteryPercent ?? config.globalThresholds.batteryPercent,
+    offlineAlert: node.thresholds.offlineAlert,
+  };
+}
+
+export async function evaluateClusterAlerts(nodes: ServerNodeSummary[]): Promise<void> {
+  return withAlertEvalLock(async () => {
+    const config = await readAlertConfig();
+    const creds = getEffectiveCredentials(config);
+    const now = Date.now();
+    const cooldownMs = config.globalThresholds.cooldownMinutes * 60 * 1000;
+    const requiredStreak = config.globalThresholds.consecutiveChecks;
+
+    for (const node of nodes) {
+    if (node.thresholds.notificationsEnabled === false) {
+      for (const trackerKey of Array.from(alertTrackers.keys())) {
+        if (trackerKey.startsWith(`${node.id}:`)) {
+          if (trackerKey === `${node.id}:offline` && node.status === 'offline') {
+            continue;
+          }
+          alertTrackers.delete(trackerKey);
+        }
+      }
+      if (node.status !== 'offline' && config.offlineAlertedNodes[node.id]) {
+        await setNodeOfflineAlertState(node.id, false);
+      }
+      continue;
+    }
+
+    const thresholds = node.thresholds.useCustom
+      ? {
+          ...config.globalThresholds,
+          cpuPercent: node.thresholds.cpuPercent,
+          memoryPercent: node.thresholds.memoryPercent,
+          storagePercent: node.thresholds.storagePercent,
+          tempCelsius: node.thresholds.tempCelsius ?? config.globalThresholds.tempCelsius,
+          bandwidthMbps: node.thresholds.bandwidthMbps ?? config.globalThresholds.bandwidthMbps,
+          loadAvg1m: node.thresholds.loadAvg1m ?? config.globalThresholds.loadAvg1m,
+          batteryPercent: node.thresholds.batteryPercent ?? config.globalThresholds.batteryPercent,
+          offlineAlert: node.thresholds.offlineAlert,
+        }
+      : config.globalThresholds;
+
+    // 1. Check Offline condition for remote nodes (strictly ONCE until recovery)
+    if (!node.isLocal) {
+      const offlineKey = `${node.id}:offline`;
+      const persistedOffline = Boolean(config.offlineAlertedNodes[node.id]);
+      const tracker = alertTrackers.get(offlineKey) ?? {
+        streak: 0,
+        inAlert: persistedOffline,
+        lastSentAt: 0,
+      };
+      if (persistedOffline) {
+        tracker.inAlert = true;
+      }
+
+      if (node.status === 'offline') {
+        tracker.streak += 1;
+        const alreadyNotified = tracker.inAlert || persistedOffline;
+
+        if (thresholds.offlineAlert && !alreadyNotified) {
+          tracker.inAlert = true;
+          tracker.lastSentAt = now;
+          await setNodeOfflineAlertState(node.id, true);
+
+          const html = [
+            `🔴 <b>SERVER TIDAK MERESPONS (OFFLINE)</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Mode: ${node.mode === 'pull' ? 'Pull Endpoint' : 'Push Agent'}`,
+            node.lastError ? `Detail: <code>${escapeHtml(node.lastError)}</code>` : '',
+            ``,
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : {
+                  sent: false,
+                  statusText: config.enabled
+                    ? 'Telegram belum dikonfigurasi'
+                    : 'Notifikasi Telegram nonaktif',
+                };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: 'offline',
+              severity: 'critical',
+              valueLabel: 'Offline',
+              thresholdLabel: 'Heartbeat > 45 dtk',
+              message: `Server ${node.name} tidak merespons (${node.lastError ?? 'timeout'})`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+      } else {
+        const wasOffline = tracker.inAlert || persistedOffline;
+        if (wasOffline) {
+          await setNodeOfflineAlertState(node.id, false);
+          if (config.globalThresholds.recoveryAlert) {
+            const html = [
+              `🟢 <b>SERVER KEMBALI ONLINE</b>`,
+              `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+              `Host: <code>${escapeHtml(node.metrics?.hostname ?? node.id)}</code>`,
+              ``,
+              `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+            ].join('\n');
+
+            const delivery =
+              config.enabled && creds.botToken && creds.chatId
+                ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+                : { sent: false, statusText: 'Notifikasi Telegram nonaktif' };
+
+            if (!delivery.deduplicated) {
+              await appendAlertEvent({
+                id: crypto.randomUUID(),
+                timestamp: new Date().toISOString(),
+                nodeId: node.id,
+                nodeName: node.name,
+                metric: 'recovery',
+                severity: 'resolved',
+                valueLabel: 'Online',
+                thresholdLabel: '-',
+                message: `Server ${node.name} kembali terhubung dan online`,
+                telegramSent: delivery.sent,
+                telegramStatus: delivery.statusText,
+              });
+            }
+          }
+        }
+        tracker.streak = 0;
+        tracker.inAlert = false;
+      }
+      alertTrackers.set(offlineKey, tracker);
+    }
+
+    // 2. Check CPU, Memory, Storage limits when metrics are available
+    if (!node.metrics || node.status === 'offline') {
+      continue;
+    }
+
+    const sampleTs = node.metrics.timestamp || now;
+    const totalBandwidthMbps = Number(
+      (((node.metrics.network.rxRateKbps + node.metrics.network.txRateKbps) * 8) / 1000).toFixed(2)
+    );
+
+    const cpuAvg1m = computeRollingWindowAvg(
+      node.history,
+      (p) => p.cpuPercent,
+      60_000,
+      node.metrics.cpu.usagePercent,
+      sampleTs
+    );
+    const bwAvg1m = computeRollingWindowAvg(
+      node.history,
+      (p) => ((p.rxKbps + p.txKbps) * 8) / 1000,
+      60_000,
+      totalBandwidthMbps,
+      sampleTs
+    );
+
+    const checks: Array<{
+      metric: 'cpu' | 'memory' | 'storage' | 'temperature' | 'bandwidth' | 'load' | 'latency';
+      trackerSuffix?: string;
+      label: string;
+      value: number;
+      instantValue: number;
+      isAveraged: boolean;
+      minSustainedMs: number;
+      limit: number;
+      unit: string;
+      hysteresis: number;
+    }> = [
+      {
+        metric: 'cpu',
+        label: 'CPU',
+        value: cpuAvg1m.value,
+        instantValue: node.metrics.cpu.usagePercent,
+        isAveraged: cpuAvg1m.isAveraged,
+        minSustainedMs: requiredStreak >= 2 ? 30_000 : 0,
+        limit: thresholds.cpuPercent,
+        unit: '%',
+        hysteresis: 3,
+      },
+      {
+        metric: 'memory',
+        label: 'RAM',
+        value: node.metrics.memory.usagePercent,
+        instantValue: node.metrics.memory.usagePercent,
+        isAveraged: false,
+        minSustainedMs: 0,
+        limit: thresholds.memoryPercent,
+        unit: '%',
+        hysteresis: 3,
+      },
+      {
+        metric: 'storage',
+        label: 'Disk Storage',
+        value: node.metrics.storage.usagePercent,
+        instantValue: node.metrics.storage.usagePercent,
+        isAveraged: false,
+        minSustainedMs: 0,
+        limit: thresholds.storagePercent,
+        unit: '%',
+        hysteresis: 3,
+      },
+    ];
+
+    if (thresholds.tempCelsius > 0 && typeof node.metrics.maxTempC === 'number') {
+      checks.push({
+        metric: 'temperature',
+        label: 'Suhu CPU',
+        value: node.metrics.maxTempC,
+        instantValue: node.metrics.maxTempC,
+        isAveraged: false,
+        minSustainedMs: 0,
+        limit: thresholds.tempCelsius,
+        unit: '°C',
+        hysteresis: 3,
+      });
+    }
+
+    if (thresholds.bandwidthMbps > 0) {
+      checks.push({
+        metric: 'bandwidth',
+        label: 'Bandwidth Jaringan',
+        value: bwAvg1m.value,
+        instantValue: totalBandwidthMbps,
+        isAveraged: bwAvg1m.isAveraged,
+        minSustainedMs: requiredStreak >= 2 ? 30_000 : 0,
+        limit: thresholds.bandwidthMbps,
+        unit: ' Mbps',
+        hysteresis: Math.max(1, thresholds.bandwidthMbps * 0.1),
+      });
+    }
+
+    if (thresholds.loadAvg1m > 0) {
+      checks.push({
+        metric: 'load',
+        label: 'Load Average (1m)',
+        value: node.metrics.cpu.loadAvg[0] ?? 0,
+        instantValue: node.metrics.cpu.loadAvg[0] ?? 0,
+        isAveraged: false,
+        minSustainedMs: 0,
+        limit: thresholds.loadAvg1m,
+        unit: '',
+        hysteresis: 0.2,
+      });
+    }
+
+    const pingInfo = node.metrics.network.ping;
+    const latencyLimit = node.thresholds.latencyMs ?? 0;
+    if (latencyLimit > 0 && pingInfo && typeof pingInfo.avgMs === 'number') {
+      checks.push({
+        metric: 'latency',
+        trackerSuffix: 'latency_rtt',
+        label: `Latency Ping (${pingInfo.target})`,
+        value: pingInfo.avgMs,
+        instantValue: pingInfo.avgMs,
+        isAveraged: false,
+        minSustainedMs: 0,
+        limit: latencyLimit,
+        unit: ' ms',
+        hysteresis: Math.max(10, Math.round(latencyLimit * 0.15)),
+      });
+    }
+
+    const packetLossLimit = node.thresholds.packetLossPercent ?? 0;
+    if (packetLossLimit > 0 && pingInfo) {
+      checks.push({
+        metric: 'latency',
+        trackerSuffix: 'packet_loss',
+        label: `Packet Loss (${pingInfo.target})`,
+        value: pingInfo.packetLossPercent,
+        instantValue: pingInfo.packetLossPercent,
+        isAveraged: false,
+        minSustainedMs: 0,
+        limit: packetLossLimit,
+        unit: '%',
+        hysteresis: Math.max(5, Math.round(packetLossLimit * 0.2)),
+      });
+    }
+
+    for (const check of checks) {
+      const key = `${node.id}:${check.trackerSuffix ?? check.metric}`;
+      const tracker = alertTrackers.get(key) ?? {
+        streak: 0,
+        inAlert: false,
+        lastSentAt: 0,
+      };
+
+      // Prevent counting the exact same telemetry sample multiple times between heartbeats
+      if (tracker.lastSampleTs !== undefined && sampleTs <= tracker.lastSampleTs) {
+        alertTrackers.set(key, tracker);
+        continue;
+      }
+      tracker.lastSampleTs = sampleTs;
+
+      const formattedVal = check.isAveraged
+        ? `${check.value.toFixed(1)}${check.unit} (avg 1m)`
+        : `${check.value.toFixed(1)}${check.unit}`;
+      const formattedLimit = `${check.limit}${check.unit}`;
+
+      if (check.value >= check.limit) {
+        tracker.streak += 1;
+        if (!tracker.firstBreachAt) {
+          tracker.firstBreachAt = sampleTs;
+        }
+        const sustainedOk =
+          check.minSustainedMs <= 0 || sampleTs - tracker.firstBreachAt >= check.minSustainedMs;
+        const reachedStreak = tracker.streak >= requiredStreak && sustainedOk;
+        const canNotify = !tracker.inAlert || now - tracker.lastSentAt >= cooldownMs;
+
+        if (reachedStreak && canNotify) {
+          tracker.inAlert = true;
+          tracker.lastSentAt = now;
+
+          const detailNote = check.isAveraged
+            ? ` (saat ini ${check.instantValue.toFixed(1)}${check.unit})`
+            : '';
+
+          const html = [
+            `🚨 <b>PERINGATAN RESOURCE MELEBIHI BATAS</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Host: <code>${escapeHtml(node.metrics.hostname)}</code>`,
+            ``,
+            `• <b>Metrik:</b> ${check.label}`,
+            `• <b>Penggunaan:</b> <b>${escapeHtml(formattedVal)}</b>${escapeHtml(detailNote)}`,
+            `• <b>Batas Limit:</b> ${escapeHtml(formattedLimit)}`,
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ].join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : {
+                  sent: false,
+                  statusText: config.enabled
+                    ? 'Telegram belum dikonfigurasi'
+                    : 'Notifikasi Telegram nonaktif',
+                };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: check.metric,
+              severity: 'critical',
+              valueLabel: formattedVal,
+              thresholdLabel: formattedLimit,
+              message: `${check.label} pada ${node.name} mencapai ${formattedVal} (batas ${formattedLimit})`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+      } else if (check.value < Math.max(0, check.limit - check.hysteresis)) {
+        if (tracker.inAlert && config.globalThresholds.recoveryAlert) {
+          const html = [
+            `✅ <b>RESOURCE KEMBALI NORMAL</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Host: <code>${escapeHtml(node.metrics.hostname)}</code>`,
+            ``,
+            `• <b>Metrik:</b> ${check.label}`,
+            `• <b>Nilai Saat Ini:</b> ${escapeHtml(formattedVal)} (Batas: ${escapeHtml(formattedLimit)})`,
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ].join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : { sent: false, statusText: 'Notifikasi Telegram nonaktif' };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: 'recovery',
+              severity: 'resolved',
+              valueLabel: formattedVal,
+              thresholdLabel: formattedLimit,
+              message: `${check.label} pada ${node.name} pulih ke ${formattedVal}`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+        tracker.streak = 0;
+        tracker.inAlert = false;
+        tracker.firstBreachAt = undefined;
+      }
+
+      alertTrackers.set(key, tracker);
+    }
+
+    // 3. Check Low Battery condition (when battery is present & discharging/not charging)
+    if (
+      thresholds.batteryPercent > 0 &&
+      node.metrics.battery?.present &&
+      typeof node.metrics.battery.percent === 'number'
+    ) {
+      const batKey = `${node.id}:battery`;
+      const tracker = alertTrackers.get(batKey) ?? {
+        streak: 0,
+        inAlert: false,
+        lastSentAt: 0,
+      };
+      if (tracker.lastSampleTs !== undefined && sampleTs <= tracker.lastSampleTs) {
+        alertTrackers.set(batKey, tracker);
+        continue;
+      }
+      tracker.lastSampleTs = sampleTs;
+
+      const batPct = node.metrics.battery.percent;
+      const batStatus = node.metrics.battery.status;
+      const isChargingOrFull = batStatus === 'Charging' || batStatus === 'Full';
+      const isLow = !isChargingOrFull && batPct <= thresholds.batteryPercent;
+
+      if (isLow) {
+        tracker.streak += 1;
+        const reachedStreak = tracker.streak >= requiredStreak;
+        const canNotify = !tracker.inAlert || now - tracker.lastSentAt >= cooldownMs;
+
+        if (reachedStreak && canNotify) {
+          tracker.inAlert = true;
+          tracker.lastSentAt = now;
+
+          const html = [
+            `🔋 <b>PERINGATAN BATERAI SERVER RENDAH</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Host: <code>${escapeHtml(node.metrics.hostname)}</code>`,
+            ``,
+            `• <b>Sisa Baterai:</b> <b>${batPct.toFixed(0)}%</b> (${escapeHtml(batStatus)})`,
+            `• <b>Batas Peringatan:</b> ≤ ${thresholds.batteryPercent}%`,
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ].join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : {
+                  sent: false,
+                  statusText: config.enabled
+                    ? 'Telegram belum dikonfigurasi'
+                    : 'Notifikasi Telegram nonaktif',
+                };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: 'battery',
+              severity: batPct <= 15 ? 'critical' : 'warning',
+              valueLabel: `${batPct.toFixed(0)}% (${batStatus})`,
+              thresholdLabel: `≤ ${thresholds.batteryPercent}%`,
+              message: `Baterai ${node.name} turun ke ${batPct.toFixed(0)}% (${batStatus})`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+      } else if (
+        isChargingOrFull ||
+        batPct >= Math.min(100, thresholds.batteryPercent + 5)
+      ) {
+        if (tracker.inAlert && config.globalThresholds.recoveryAlert) {
+          const html = [
+            `🔌 <b>BATERAI SERVER PULIH / TERISI</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Host: <code>${escapeHtml(node.metrics.hostname)}</code>`,
+            ``,
+            `• <b>Baterai Saat Ini:</b> ${batPct.toFixed(0)}% (${escapeHtml(batStatus)})`,
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ].join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : { sent: false, statusText: 'Notifikasi Telegram nonaktif' };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: 'recovery',
+              severity: 'resolved',
+              valueLabel: `${batPct.toFixed(0)}% (${batStatus})`,
+              thresholdLabel: `≤ ${thresholds.batteryPercent}%`,
+              message: `Baterai ${node.name} pulih ke ${batPct.toFixed(0)}% (${batStatus})`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+        tracker.streak = 0;
+        tracker.inAlert = false;
+      }
+
+      alertTrackers.set(batKey, tracker);
+    }
+
+    // 4. Check Docker Container health (unhealthy / restarting crash loop)
+    const containers = node.metrics.containers ?? [];
+    for (const ct of containers.slice(0, 40)) {
+      const isBad = ct.healthStatus === 'unhealthy' || ct.healthStatus === 'restarting';
+      const ctKey = `${node.id}:ct:${ct.name}`;
+      const tracker = alertTrackers.get(ctKey) ?? {
+        streak: 0,
+        inAlert: false,
+        lastSentAt: 0,
+      };
+      if (tracker.lastSampleTs !== undefined && sampleTs <= tracker.lastSampleTs) {
+        alertTrackers.set(ctKey, tracker);
+        continue;
+      }
+      tracker.lastSampleTs = sampleTs;
+
+      if (isBad) {
+        tracker.streak += 1;
+        const canNotify = !tracker.inAlert || now - tracker.lastSentAt >= cooldownMs;
+        if (tracker.streak >= 2 && canNotify) {
+          tracker.inAlert = true;
+          tracker.lastSentAt = now;
+          const problemLabel =
+            ct.healthStatus === 'restarting' ? 'Crash Loop (Restarting)' : 'Unhealthy';
+
+          const html = [
+            `🐳 <b>MASALAH KESEHATAN CONTAINER</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Container: <code>${escapeHtml(ct.name)}</code>`,
+            ``,
+            `• <b>Status:</b> <b>${escapeHtml(problemLabel)}</b>`,
+            ...(ct.rawStatus ? [`• <b>Detail:</b> ${escapeHtml(ct.rawStatus)}`] : []),
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ].join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : {
+                  sent: false,
+                  statusText: config.enabled
+                    ? 'Telegram belum dikonfigurasi'
+                    : 'Notifikasi Telegram nonaktif',
+                };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: 'container',
+              severity: ct.healthStatus === 'restarting' ? 'critical' : 'warning',
+              valueLabel: problemLabel,
+              thresholdLabel: 'Healthy / Running',
+              message: `Container "${ct.name}" pada ${node.name} berstatus ${problemLabel}`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+      } else if (ct.status === 'running' && ct.healthStatus !== 'starting') {
+        if (tracker.inAlert && config.globalThresholds.recoveryAlert) {
+          const html = [
+            `✅ <b>CONTAINER KEMBALI SEHAT</b>`,
+            `Server: <b>${escapeHtml(node.name)}</b> (${escapeHtml(node.region)})`,
+            `Container: <code>${escapeHtml(ct.name)}</code>`,
+            ``,
+            `• <b>Status:</b> ${ct.healthStatus === 'healthy' ? 'Healthy' : 'Running Normal'}`,
+            `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+          ].join('\n');
+
+          const delivery =
+            config.enabled && creds.botToken && creds.chatId
+              ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+              : { sent: false, statusText: 'Notifikasi Telegram nonaktif' };
+
+          if (!delivery.deduplicated) {
+            await appendAlertEvent({
+              id: crypto.randomUUID(),
+              timestamp: new Date().toISOString(),
+              nodeId: node.id,
+              nodeName: node.name,
+              metric: 'recovery',
+              severity: 'resolved',
+              valueLabel: ct.healthStatus === 'healthy' ? 'Healthy' : 'Running',
+              thresholdLabel: '-',
+              message: `Container "${ct.name}" pada ${node.name} kembali normal`,
+              telegramSent: delivery.sent,
+              telegramStatus: delivery.statusText,
+            });
+          }
+        }
+        tracker.streak = 0;
+        tracker.inAlert = false;
+      }
+
+      alertTrackers.set(ctKey, tracker);
+    }
+  }
+  });
+}
+
+export async function dispatchNodePowerAlert(params: {
+  nodeId: string;
+  nodeName: string;
+  region?: string;
+  hostname?: string;
+  eventKind: 'startup' | 'shutdown' | 'scheduled_shutdown';
+  detail: string;
+  force?: boolean;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<AlertEvent> {
+  if (!params.force && params.nodeNotificationsEnabled === false) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'power',
+      severity: 'info',
+      valueLabel: '-',
+      thresholdLabel: 'Dinonaktifkan',
+      message: `Notifikasi power untuk ${params.nodeName} dinonaktifkan`,
+      telegramSent: false,
+      telegramStatus: 'Notifikasi server ini dinonaktifkan',
+    };
+  }
+
+  if (!params.force && !claimEventDispatchSlot(`power:${params.nodeId}:${params.eventKind}`, 5000)) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'power',
+      severity: 'info',
+      valueLabel: '-',
+      thresholdLabel: 'Duplikat',
+      message: `Notifikasi power duplikat untuk ${params.nodeName} ditahan`,
+      telegramSent: false,
+      telegramStatus: 'Duplikat ditahan (< 5 detik)',
+    };
+  }
+
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+
+  const isStartup = params.eventKind === 'startup';
+  const emoji = isStartup ? '🟢' : params.eventKind === 'scheduled_shutdown' ? '⚠️' : '🔌';
+  const heading = isStartup
+    ? 'SERVER NYALA / AKTIF'
+    : params.eventKind === 'scheduled_shutdown'
+    ? 'SERVER AKAN DIMATIKAN (TERJADWAL)'
+    : 'SERVER AKAN DIMATIKAN / RESTART';
+
+  const html = [
+    `${emoji} <b>${params.force ? '[SIMULASI] ' : ''}${heading}</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>${params.region ? ` (${escapeHtml(params.region)})` : ''}`,
+    params.hostname ? `Host: <code>${escapeHtml(params.hostname)}</code>` : '',
+    ``,
+    `• <b>Keterangan:</b> ${escapeHtml(params.detail)}`,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const hasCredentials = Boolean(creds.botToken && creds.chatId);
+  const shouldSend =
+    (params.force || (config.enabled && config.globalThresholds.powerAlert)) &&
+    hasCredentials;
+
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: !hasCredentials
+          ? 'Telegram belum dikonfigurasi'
+          : !config.enabled
+          ? 'Notifikasi Telegram nonaktif'
+          : 'Notifikasi power server nonaktif',
+      };
+
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: params.nodeId,
+    nodeName: params.nodeName,
+    metric: 'power',
+    severity: isStartup ? 'resolved' : 'warning',
+    valueLabel: isStartup ? 'Nyala / Boot' : 'Akan Dimatikan',
+    thresholdLabel: 'Status Power',
+    message: `${params.nodeName}: ${params.detail}`,
+    telegramSent: delivery.sent,
+    telegramStatus: delivery.statusText,
+  };
+  if (!delivery.deduplicated) {
+    await appendAlertEvent(event);
+  }
+  return event;
+}
+
+export async function dispatchServerLoginAlert(params: {
+  nodeId: string;
+  nodeName: string;
+  username: string;
+  sourceIp: string;
+  method: string;
+  detail?: string;
+  force?: boolean;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<AlertEvent> {
+  if (!params.force && params.nodeNotificationsEnabled === false) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'login',
+      severity: 'info',
+      valueLabel: `${params.username} (${params.sourceIp})`,
+      thresholdLabel: params.method,
+      message: `Notifikasi login untuk ${params.nodeName} dinonaktifkan`,
+      telegramSent: false,
+      telegramStatus: 'Notifikasi server ini dinonaktifkan',
+    };
+  }
+
+  if (!params.force) {
+    const uKey = params.username.trim().toLowerCase();
+    const ipKey = params.sourceIp.trim().toLowerCase();
+    const isPamFallback = ipKey === 'ssh session' || params.method.toLowerCase().includes('(pam)');
+    const userKey = `login-user:${params.nodeId}:${uKey}`;
+    if (isPamFallback && hasRecentEventDispatch(userKey, 10_000)) {
+      return {
+        id: crypto.randomUUID(),
+        timestamp: new Date().toISOString(),
+        nodeId: params.nodeId,
+        nodeName: params.nodeName,
+        metric: 'login',
+        severity: 'info',
+        valueLabel: `${params.username} (${params.sourceIp})`,
+        thresholdLabel: params.method,
+        message: `Notifikasi login duplikat (${params.username}) ditahan`,
+        telegramSent: false,
+        telegramStatus: 'Duplikat ditahan (< 5 detik)',
+      };
+    }
+    if (!claimEventDispatchSlot(`login:${params.nodeId}:${uKey}:${ipKey}`, 5000)) {
+      return {
+        id: crypto.randomUUID(),
+        timestamp: new Date().toISOString(),
+        nodeId: params.nodeId,
+        nodeName: params.nodeName,
+        metric: 'login',
+        severity: 'info',
+        valueLabel: `${params.username} (${params.sourceIp})`,
+        thresholdLabel: params.method,
+        message: `Notifikasi login duplikat (${params.username} dari ${params.sourceIp}) ditahan`,
+        telegramSent: false,
+        telegramStatus: 'Duplikat ditahan (< 5 detik)',
+      };
+    }
+    recentEventDispatches.set(userKey, Date.now());
+  }
+
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+
+  const isSsh = params.method.toLowerCase().includes('ssh');
+  const titleText = isSsh ? 'LOGIN SSH TERDETEKSI' : 'AKTIVITAS LOGIN SERVER';
+
+  const html = [
+    `🔐 <b>${params.force ? '[SIMULASI] ' : ''}${titleText}</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `User: <code>${escapeHtml(params.username)}</code>`,
+    `Sumber / IP: <code>${escapeHtml(params.sourceIp)}</code>`,
+    `Metode: ${escapeHtml(params.method)}`,
+    params.detail ? `Info: ${escapeHtml(params.detail)}` : '',
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const hasCredentials = Boolean(creds.botToken && creds.chatId);
+  const shouldSend =
+    (params.force || (config.enabled && config.globalThresholds.loginAlert)) &&
+    hasCredentials;
+
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: !hasCredentials
+          ? 'Telegram belum dikonfigurasi'
+          : !config.enabled
+          ? 'Notifikasi Telegram nonaktif'
+          : 'Notifikasi login server nonaktif',
+      };
+
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: params.nodeId,
+    nodeName: params.nodeName,
+    metric: 'login',
+    severity: 'info',
+    valueLabel: `${params.username} (${params.sourceIp})`,
+    thresholdLabel: params.method,
+    message: isSsh
+      ? `Login SSH (${params.method}): ${params.username} dari ${params.sourceIp}`
+      : `Login ${params.method}: ${params.username} dari ${params.sourceIp}`,
+    telegramSent: delivery.sent,
+    telegramStatus: delivery.statusText,
+  };
+  if (!delivery.deduplicated) {
+    await appendAlertEvent(event);
+  }
+  return event;
+}
+
+export async function dispatchDomainAlert(params: {
+  monitorId: string;
+  monitorName: string;
+  target: string;
+  eventKind: 'down' | 'recovery' | 'ssl' | 'domain_expiry';
+  valueLabel: string;
+  thresholdLabel: string;
+  detail: string;
+  notifyTelegram: boolean;
+  severity?: 'warning' | 'critical';
+}): Promise<void> {
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+
+  const emoji =
+    params.eventKind === 'recovery'
+      ? '✅'
+      : params.eventKind === 'ssl'
+      ? '⚠️'
+      : params.eventKind === 'domain_expiry'
+      ? '📅'
+      : '🔴';
+  const heading =
+    params.eventKind === 'recovery'
+      ? 'DOMAIN KEMBALI ONLINE'
+      : params.eventKind === 'ssl'
+      ? 'SERTIFIKAT SSL MENDEKATI KEDALUWARSA'
+      : params.eventKind === 'domain_expiry'
+      ? 'MASA BERLAKU DOMAIN MENDEKATI KEDALUWARSA'
+      : 'DOMAIN DOWN / GANGGUAN';
+
+  const html = [
+    `${emoji} <b>${heading}</b>`,
+    `Monitor: <b>${escapeHtml(params.monitorName)}</b>`,
+    `Target: <code>${escapeHtml(params.target)}</code>`,
+    ``,
+    `• <b>Status:</b> ${escapeHtml(params.valueLabel)}`,
+    `• <b>Detail:</b> ${escapeHtml(params.detail)}`,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend =
+    params.notifyTelegram && config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: !params.notifyTelegram
+          ? 'Notifikasi monitor ini dimatikan'
+          : config.enabled
+          ? 'Telegram belum dikonfigurasi'
+          : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.monitorId,
+      nodeName: params.monitorName,
+      metric:
+        params.eventKind === 'ssl'
+          ? 'ssl'
+          : params.eventKind === 'domain_expiry'
+          ? 'domain_expiry'
+          : params.eventKind === 'recovery'
+          ? 'recovery'
+          : 'domain',
+      severity:
+        params.eventKind === 'recovery'
+          ? 'resolved'
+          : params.eventKind === 'ssl'
+          ? 'warning'
+          : params.eventKind === 'domain_expiry'
+          ? params.severity ?? 'warning'
+          : 'critical',
+      valueLabel: params.valueLabel,
+      thresholdLabel: params.thresholdLabel,
+      message: `${params.monitorName} (${params.target}): ${params.detail}`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function dispatchSshBruteForceAlert(params: {
+  nodeId: string;
+  nodeName: string;
+  ip: string;
+  recentCount: number;
+  total24hCount: number;
+  lastUser?: string;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const config = await readAlertConfig();
+  if (!config.globalThresholds.loginAlert) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const dedupeKey = `bruteforce:${params.nodeId}:${params.ip}`;
+  if (!claimEventDispatchSlot(dedupeKey, 60_000)) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    `🛡️ <b>PERINGATAN BRUTE-FORCE SSH</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `IP Penyerang: <code>${escapeHtml(params.ip)}</code>`,
+    `User Target: <code>${escapeHtml(params.lastUser || 'root/unknown')}</code>`,
+    `Percobaan Gagal: <b>${params.recentCount}x</b> (15 mnt) · Total 24j: <b>${params.total24hCount}x</b>`,
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'security',
+      severity: 'critical',
+      valueLabel: `${params.recentCount}x gagal (${params.ip})`,
+      thresholdLabel: '>= 8 gagal / 15m',
+      message: `Percobaan brute-force SSH dari IP ${params.ip} (target: ${params.lastUser || 'unknown'}, ${params.recentCount}x dalam 15 menit)`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+

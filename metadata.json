@@ -1,0 +1,6 @@
+{
+  "name": "CasaDeck",
+  "description": "Personal Cloud OS for Docker container management, file transfers, and live CPU, RAM, storage, and network monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

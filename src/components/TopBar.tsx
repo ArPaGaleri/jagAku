@@ -1,0 +1,354 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  BellRing,
+  Check,
+  Menu,
+  Plus,
+  ShieldAlert,
+  Terminal,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAControls';
+import type { AlertEvent } from '../types/system';
+import { formatTimeInTz } from '../utils/time';
+
+export type NavTab = 'overview' | 'docker' | 'files' | 'appstore' | 'monitor';
+
+interface TopBarProps {
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+  onOpenAddServer: () => void;
+  onToggleMobileMenu: () => void;
+  alertHistory?: AlertEvent[];
+  unreadCount?: number;
+  onMarkAllRead?: () => void;
+  onOpenAlertsPage?: () => void;
+  onOpenAlertEvent?: (ev: AlertEvent) => void;
+  browserNotifSupported?: boolean;
+  browserNotifEnabled?: boolean;
+  onToggleBrowserNotif?: () => void;
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
+  onTestSound?: () => void;
+}
+
+const NAV_ITEMS: { id: NavTab; label: string }[] = [
+  { id: 'overview', label: 'Ikhtisar' },
+  { id: 'docker', label: 'Container' },
+  { id: 'files', label: 'Berkas' },
+  { id: 'appstore', label: 'App Store' },
+  { id: 'monitor', label: 'Monitor' },
+];
+
+export const TopBar: React.FC<TopBarProps> = ({
+  activeTab,
+  onSelectTab,
+  onOpenAddServer,
+  onToggleMobileMenu,
+  alertHistory = [],
+  unreadCount = 0,
+  onMarkAllRead,
+  onOpenAlertsPage,
+  onOpenAlertEvent,
+  browserNotifSupported = false,
+  browserNotifEnabled = false,
+  onToggleBrowserNotif,
+  soundEnabled = true,
+  onToggleSound,
+  onTestSound,
+}) => {
+  const [notifOpen, setNotifOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [notifOpen]);
+
+  return (
+    <header className="sticky top-0 z-30 h-16 bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-4 lg:px-8 flex items-center justify-between gap-4 lg:gap-8">
+      <div className="flex items-center gap-3 shrink-0">
+        <button
+          type="button"
+          onClick={onToggleMobileMenu}
+          className="lg:hidden p-2 -ml-2 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          aria-label="Buka menu navigasi"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+        <a
+          href="#overview"
+          onClick={(e) => {
+            e.preventDefault();
+            onSelectTab('overview');
+          }}
+          className="inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] rounded-lg"
+        >
+          <BrandLogo size="md" />
+        </a>
+      </div>
+
+      <nav
+        aria-label="Navigasi utama"
+        className="hidden md:flex items-center gap-7 text-xs font-bold tracking-wide"
+      >
+        {NAV_ITEMS.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectTab(item.id)}
+              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+                active
+                  ? 'border-[#F5C518] text-zinc-950 dark:text-zinc-50'
+                  : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="flex items-center gap-2.5 shrink-0">
+        <PWAInstallButton compact />
+        <button
+          type="button"
+          onClick={onOpenAddServer}
+          className="neo-btn-primary inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+        >
+          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+          <span className="hidden sm:inline">Tambah Server</span>
+          <span className="sm:hidden">Server</span>
+        </button>
+
+        {onToggleSound && (
+          <button
+            type="button"
+            onClick={onToggleSound}
+            title={
+              soundEnabled
+                ? 'Suara notifikasi web aktif (klik untuk membisukan)'
+                : 'Suara notifikasi web dibisukan (klik untuk aktifkan)'
+            }
+            aria-label={soundEnabled ? 'Bisukan suara alert web' : 'Aktifkan suara alert web'}
+            className={`p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+              soundEnabled
+                ? 'neo-btn-secondary text-zinc-800 dark:text-zinc-200'
+                : 'border-2 border-zinc-300 dark:border-zinc-700 text-zinc-400 dark:text-zinc-500 bg-zinc-100/70 dark:bg-zinc-900/60'
+            }`}
+          >
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-zinc-400" />
+            )}
+          </button>
+        )}
+
+        <div className="relative" ref={popoverRef}>
+          <button
+            type="button"
+            onClick={() => setNotifOpen((prev) => !prev)}
+            aria-label="Notifikasi server & login SSH"
+            aria-expanded={notifOpen}
+            className="relative neo-btn-secondary p-2 rounded-xl text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          >
+            {unreadCount > 0 ? (
+              <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <Bell className="w-4 h-4" />
+            )}
+            {unreadCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white border border-zinc-900 text-[10px] font-extrabold leading-none flex items-center justify-center tabular-nums">
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            )}
+          </button>
+
+          {notifOpen && (
+            <div className="absolute right-0 mt-2 w-[min(22rem,calc(100vw-2rem))] sm:w-96 neo-card rounded-2xl overflow-hidden z-50">
+              <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-extrabold text-zinc-950 dark:text-zinc-50">
+                    Notifikasi Server &amp; SSH
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {unreadCount > 0
+                      ? `${unreadCount} notifikasi baru belum dibaca`
+                      : 'Semua notifikasi sudah terbaca'}
+                  </p>
+                </div>
+                {unreadCount > 0 && onMarkAllRead && (
+                  <button
+                    type="button"
+                    onClick={onMarkAllRead}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Dibaca</span>
+                  </button>
+                )}
+              </div>
+
+              {onToggleSound && (
+                <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 font-medium">
+                    {soundEnabled ? (
+                      <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                    <span>Suara Alert Web (Lokal)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {onTestSound && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTestSound();
+                        }}
+                        className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-colors"
+                        title="Tes bunyi suara alert di peramban ini"
+                      >
+                        Uji
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onToggleSound}
+                      className={`px-2 py-0.5 rounded-md font-bold border transition-colors ${
+                        soundEnabled
+                          ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
+                          : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                      }`}
+                    >
+                      {soundEnabled ? 'Aktif' : 'Bisu'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {browserNotifSupported && onToggleBrowserNotif && (
+                <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-zinc-600 dark:text-zinc-400 font-medium">
+                    Notifikasi PWA &amp; Web Push
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onToggleBrowserNotif}
+                    className={`px-2 py-0.5 rounded-md font-bold border transition-colors ${
+                      browserNotifEnabled
+                        ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
+                        : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                    }`}
+                  >
+                    {browserNotifEnabled ? 'Aktif' : 'Aktifkan'}
+                  </button>
+                </div>
+              )}
+
+              <div className="max-h-72 overflow-y-auto divide-y divide-zinc-200/80 dark:divide-zinc-800">
+                {alertHistory.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                    Belum ada aktivitas login SSH atau peringatan server.
+                  </div>
+                ) : (
+                  alertHistory.slice(0, 8).map((ev) => {
+                    const isLogin = ev.metric === 'login';
+                    return (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          if (onOpenAlertEvent) {
+                            onOpenAlertEvent(ev);
+                          } else {
+                            onMarkAllRead?.();
+                            onOpenAlertsPage?.();
+                          }
+                        }}
+                        className="w-full text-left px-4 py-3 hover:bg-[#FAF9F6] dark:hover:bg-zinc-800/60 transition-colors flex items-start gap-2.5"
+                      >
+                        <span
+                          className={`mt-0.5 p-1.5 rounded-lg shrink-0 ${
+                            isLogin
+                              ? 'bg-[#F5C518]/25 text-amber-800 dark:text-amber-300'
+                              : ev.severity === 'critical'
+                              ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                              : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          {isLogin ? (
+                            <Terminal className="w-3.5 h-3.5" />
+                          ) : (
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-zinc-950 dark:text-zinc-100 truncate">
+                              {ev.nodeName}
+                            </span>
+                            <span className="text-[10px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                              {formatTimeInTz(ev.timestamp, undefined, false)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-300 mt-0.5 line-clamp-2">
+                            {ev.message}
+                          </p>
+                          <p
+                            className={`text-[10px] font-mono mt-1 ${
+                              ev.telegramSent
+                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                : 'text-amber-700 dark:text-amber-400 font-semibold'
+                            }`}
+                          >
+                            {ev.telegramStatus}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="px-4 py-2.5 border-t border-zinc-200 dark:border-zinc-800 bg-[#FAF9F6] dark:bg-zinc-900/60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    onMarkAllRead?.();
+                    onOpenAlertsPage?.();
+                  }}
+                  className="w-full py-1.5 text-xs font-bold text-center text-zinc-900 dark:text-zinc-100 hover:underline"
+                >
+                  Lihat Riwayat &amp; Atur Telegram →
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+};
