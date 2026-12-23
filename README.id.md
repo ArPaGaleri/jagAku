@@ -39,7 +39,7 @@
 
 1. Clone repository:
    ```bash
-   git clone https://github.com/<username-anda>/jagaku.git
+   git clone https://github.com/ArPaGaleri/jagAku.git
    cd jagaku
    ```
 
@@ -72,7 +72,7 @@
 ### Langkah Instalasi
 1. Clone dan install dependensi:
    ```bash
-   git clone https://github.com/<username-anda>/jagaku.git
+   git clone https://github.com/ArPaGaleri/jagAku.git
    cd jagaku
    npm ci
    ```
