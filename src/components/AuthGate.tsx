@@ -81,7 +81,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({ username: username.trim(), password, rememberMe }),
       });
       const body = (await res.json()) as {
         token?: string;

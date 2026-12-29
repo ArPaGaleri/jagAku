@@ -3718,7 +3718,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               >
                 <Box className="w-3.5 h-3.5" />
                 <span>
-                  {pick('Docker Server', 'Docker Servers')} (
+                  {pick('Docker & Containers', 'Docker & Containers')} (
                   {clusterNodes.reduce(
                     (sum, n) =>
                       sum + (n.metrics?.containers?.filter((c) => c.status === 'running').length ?? 0),
@@ -3749,7 +3749,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 }`}
               >
                 <Cpu className="w-3.5 h-3.5" />
-                <span>{pick('PM2 Service', 'PM2 Service')}</span>
+                <span>{pick('PM2 Services', 'PM2 Services')}</span>
               </button>
               <button
                 type="button"

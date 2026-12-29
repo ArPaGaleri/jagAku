@@ -4,7 +4,6 @@ import {
   Box,
   Cpu,
   FolderOpen,
-  Store,
   Activity,
   FileCode2,
   Globe,
@@ -90,17 +89,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const storagePercent = metrics?.storage.usagePercent ?? 0;
 
-  const sidebarItems: {
-    id: NavTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }[] = [
-    { id: 'overview', label: pick('Ikhtisar Node', 'Node Overview'), icon: LayoutDashboard },
-    { id: 'docker', label: pick('Docker & Container', 'Docker & Containers'), icon: Box },
-    { id: 'files', label: pick('File Manager', 'File Manager'), icon: FolderOpen },
-    { id: 'appstore', label: 'App Store', icon: Store },
-    { id: 'monitor', label: pick('Monitor Sistem', 'System Monitor'), icon: Activity },
-  ];
+  const navBtnClass = (active: boolean) =>
+    `w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+      active
+        ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
+        : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+    }`;
+
+  const isOverviewActive = activeTab === 'overview';
+  const isSystemMonitorActive =
+    activeTab === 'monitor' &&
+    !(
+      isNginxActive ||
+      isPm2Active ||
+      isClusterDockerActive ||
+      isUptimeActive ||
+      isTerminalActive
+    );
+  const isDockerMergedActive = isClusterDockerActive || activeTab === 'docker';
+  const isFilesActive = activeTab === 'files';
 
   const content = (
     <div className="flex flex-col h-full bg-white dark:bg-[#18191e] border-r-2 border-zinc-900 dark:border-zinc-800 w-64">
@@ -122,83 +129,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {pick('Workspace Cloud', 'Cloud Workspace')}
           </p>
           <div className="space-y-1.5">
-            {sidebarItems.map((item) => {
-              const Icon = item.icon;
-              const active =
-                activeTab === item.id &&
-                !(
-                  item.id === 'monitor' &&
-                  (isNginxActive ||
-                    isPm2Active ||
-                    isClusterDockerActive ||
-                    isUptimeActive ||
-                    isTerminalActive)
-                );
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectTab(item.id);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                    active
-                      ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                      : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.id === 'docker' && (
-                    <span
-                      className={`text-[11px] font-mono tabular-nums ${
-                        active ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                      }`}
-                    >
-                      {runningContainers}/{totalContainers}
-                    </span>
-                  )}
-                  {item.id === 'monitor' && (
-                    <span
-                      className={`text-[11px] font-mono tabular-nums ${
-                        active ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                      }`}
-                    >
-                      {onlineNodes}/{totalNodes}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {onOpenTerminal && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenTerminal();
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isTerminalActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+            {/* 1. Node Overview */}
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('overview');
+                onCloseMobile();
+              }}
+              className={navBtnClass(isOverviewActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <LayoutDashboard className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('Ikhtisar Node', 'Node Overview')}</span>
+              </span>
+            </button>
+
+            {/* 2. System Monitor */}
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('monitor');
+                onCloseMobile();
+              }}
+              className={navBtnClass(isSystemMonitorActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <Activity className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('Monitor Sistem', 'System Monitor')}</span>
+              </span>
+              <span
+                className={`text-[11px] font-mono tabular-nums ${
+                  isSystemMonitorActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
                 }`}
               >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Terminal className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{pick('Terminal Server', 'Server Terminal')}</span>
-                </span>
-                <span
-                  className={`text-[10px] font-mono ${
-                    isTerminalActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                  }`}
-                >
-                  SSH/PTY
-                </span>
-              </button>
-            )}
+                {onlineNodes}/{totalNodes}
+              </span>
+            </button>
+
+            {/* 3. Domain Monitor */}
             {onOpenUptime && (
               <button
                 type="button"
@@ -206,11 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onOpenUptime();
                   onCloseMobile();
                 }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isUptimeActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
+                className={navBtnClass(isUptimeActive)}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Globe className="w-4 h-4 shrink-0" />
@@ -225,32 +189,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </button>
             )}
-            {onOpenClusterDocker && (
-              <button
-                type="button"
-                onClick={() => {
+
+            {/* 4. Docker & Containers (= Docker Servers) */}
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenClusterDocker) {
                   onOpenClusterDocker();
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isClusterDockerActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+                } else {
+                  onSelectTab('docker');
+                }
+                onCloseMobile();
+              }}
+              className={navBtnClass(isDockerMergedActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <Box className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('Docker & Containers', 'Docker & Containers')}</span>
+              </span>
+              <span
+                className={`text-[11px] font-mono tabular-nums ${
+                  isDockerMergedActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
                 }`}
               >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Box className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{pick('Docker Server', 'Docker Servers')}</span>
-                </span>
-                <span
-                  className={`text-[11px] font-mono tabular-nums ${
-                    isClusterDockerActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                  }`}
-                >
-                  {clusterRunningContainers}/{clusterTotalContainers}
-                </span>
-              </button>
-            )}
+                {onOpenClusterDocker
+                  ? `${clusterRunningContainers}/${clusterTotalContainers}`
+                  : `${runningContainers}/${totalContainers}`}
+              </span>
+            </button>
+
+            {/* 5. Nginx Server */}
             {onOpenNginx && (
               <button
                 type="button"
@@ -258,11 +226,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onOpenNginx();
                   onCloseMobile();
                 }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isNginxActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
+                className={navBtnClass(isNginxActive)}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <FileCode2 className="w-4 h-4 shrink-0" />
@@ -277,6 +241,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </button>
             )}
+
+            {/* 6. PM2 Services */}
             {onOpenPm2 && (
               <button
                 type="button"
@@ -284,15 +250,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onOpenPm2();
                   onCloseMobile();
                 }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isPm2Active
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
+                className={navBtnClass(isPm2Active)}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Cpu className="w-4 h-4 shrink-0" />
-                  <span className="truncate">PM2 Service</span>
+                  <span className="truncate">PM2 Services</span>
                 </span>
                 <span
                   className={`text-[10px] font-mono ${
@@ -303,6 +265,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </button>
             )}
+
+            {/* 7. Server Terminal */}
+            {onOpenTerminal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenTerminal();
+                  onCloseMobile();
+                }}
+                className={navBtnClass(isTerminalActive)}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Terminal className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{pick('Terminal Server', 'Server Terminal')}</span>
+                </span>
+                <span
+                  className={`text-[10px] font-mono ${
+                    isTerminalActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
+                  }`}
+                >
+                  SSH/PTY
+                </span>
+              </button>
+            )}
+
+            {/* 8. File Manager */}
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('files');
+                onCloseMobile();
+              }}
+              className={navBtnClass(isFilesActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <FolderOpen className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('File Manager', 'File Manager')}</span>
+              </span>
+            </button>
           </div>
         </div>
 

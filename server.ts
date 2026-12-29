@@ -190,7 +190,8 @@ app.post('/api/auth/setup', async (req, res) => {
   try {
     const username = typeof req.body?.username === 'string' ? req.body.username : 'admin';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const result = await claimInitialAdmin(username, password);
+    const rememberMe = Boolean(req.body?.rememberMe);
+    const result = await claimInitialAdmin(username, password, rememberMe);
     const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
     void recordServerActivity({
       nodeId: 'local-node',
@@ -211,11 +212,12 @@ app.post('/api/auth/login', async (req, res) => {
   try {
     const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const rememberMe = Boolean(req.body?.rememberMe);
     const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
-    const result = await authenticateUser(clientIp, username, password);
+    const result = await authenticateUser(clientIp, username, password, rememberMe);
 
     if (await isTotpEnabled(result.username)) {
-      const challengeToken = issueTotpChallengeToken(result.username);
+      const challengeToken = issueTotpChallengeToken(result.username, rememberMe);
       res.json({
         requiresTotp: true,
         challengeToken,
@@ -272,7 +274,7 @@ app.post('/api/auth/verify-totp', async (req, res) => {
     }
 
     clearLoginFailures(clientIp);
-    const token = issueSessionToken(challenge.sub);
+    const token = issueSessionToken(challenge.sub, Boolean(challenge.rememberMe));
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 90) : '';
     const localNotifEnabled = await isNodeNotificationsEnabled('local-node');
     void dispatchServerLoginAlert({
