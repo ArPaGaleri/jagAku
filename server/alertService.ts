@@ -5,8 +5,11 @@ import path from 'node:path';
 import type {
   AlertEvent,
   GlobalAlertThresholds,
+  MaintenanceModeConfig,
   ServerNodeSummary,
   TelegramAlertConfigDTO,
+  TelegramDigestConfig,
+  UptimeMonitorSummary,
 } from '../src/types/system.ts';
 import { formatAlertNotificationTitle, resolveAlertDeepLink } from '../src/utils/format.ts';
 
@@ -24,8 +27,21 @@ interface StoredAlertConfig {
   timezone: string;
   offlineAlertedNodes: Record<string, boolean>;
   globalThresholds: GlobalAlertThresholds;
+  maintenance: {
+    until: string | null;
+    reason?: string;
+    startedAt?: string;
+  };
+  digest: TelegramDigestConfig;
   history: AlertEvent[];
 }
+
+const DEFAULT_DIGEST: TelegramDigestConfig = {
+  enabled: false,
+  frequency: 'daily',
+  timeHHMM: '08:00',
+  dayOfWeek: 1, // Senin
+};
 
 const DEFAULT_THRESHOLDS: GlobalAlertThresholds = {
   cpuPercent: 85,
@@ -42,6 +58,33 @@ const DEFAULT_THRESHOLDS: GlobalAlertThresholds = {
   cooldownMinutes: 10,
   consecutiveChecks: 3,
 };
+
+function sanitizeTimeHHMM(raw: unknown, fallback = '08:00'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return fallback;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+function buildMaintenanceDTO(raw?: StoredAlertConfig['maintenance']): MaintenanceModeConfig {
+  const until = raw?.until ?? null;
+  const untilMs = until ? Date.parse(until) : NaN;
+  const active = Number.isFinite(untilMs) && untilMs > Date.now();
+  return {
+    active,
+    until: active ? until : null,
+    ...(active && raw?.reason ? { reason: raw.reason } : {}),
+    ...(active && raw?.startedAt ? { startedAt: raw.startedAt } : {}),
+  };
+}
+
+function isMaintenanceActive(config: StoredAlertConfig): boolean {
+  const until = config.maintenance?.until;
+  if (!until) return false;
+  const ms = Date.parse(until);
+  return Number.isFinite(ms) && ms > Date.now();
+}
 
 let cachedConfig: StoredAlertConfig | null = null;
 let alertWriteChain: Promise<unknown> = Promise.resolve();
@@ -248,6 +291,32 @@ async function readAlertConfig(): Promise<StoredAlertConfig> {
           DEFAULT_THRESHOLDS.consecutiveChecks
         ),
       },
+      maintenance: {
+        until:
+          typeof parsed.maintenance?.until === 'string' && parsed.maintenance.until
+            ? parsed.maintenance.until
+            : null,
+        reason:
+          typeof parsed.maintenance?.reason === 'string'
+            ? parsed.maintenance.reason.slice(0, 140)
+            : undefined,
+        startedAt:
+          typeof parsed.maintenance?.startedAt === 'string'
+            ? parsed.maintenance.startedAt
+            : undefined,
+      },
+      digest: {
+        enabled: Boolean(parsed.digest?.enabled),
+        frequency: parsed.digest?.frequency === 'weekly' ? 'weekly' : 'daily',
+        timeHHMM: sanitizeTimeHHMM(parsed.digest?.timeHHMM, DEFAULT_DIGEST.timeHHMM),
+        dayOfWeek: clampInt(parsed.digest?.dayOfWeek, 0, 6, DEFAULT_DIGEST.dayOfWeek),
+        ...(typeof parsed.digest?.lastSentKey === 'string'
+          ? { lastSentKey: parsed.digest.lastSentKey }
+          : {}),
+        ...(typeof parsed.digest?.lastSentAt === 'string'
+          ? { lastSentAt: parsed.digest.lastSentAt }
+          : {}),
+      },
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_HISTORY) : [],
     };
     return cachedConfig;
@@ -260,6 +329,8 @@ async function readAlertConfig(): Promise<StoredAlertConfig> {
       timezone: normalizeTimeZone(DEFAULT_TIMEZONE, 'Asia/Jakarta'),
       offlineAlertedNodes: {},
       globalThresholds: { ...DEFAULT_THRESHOLDS },
+      maintenance: { until: null },
+      digest: { ...DEFAULT_DIGEST },
       history: [],
     };
     return cachedConfig;
@@ -328,6 +399,8 @@ export async function getAlertConfigDTO(): Promise<TelegramAlertConfigDTO> {
     messageThreadId: creds.messageThreadId,
     timezone: config.timezone,
     globalThresholds: { ...config.globalThresholds },
+    maintenance: buildMaintenanceDTO(config.maintenance),
+    digest: { ...config.digest },
   };
 }
 
@@ -354,6 +427,7 @@ export async function updateAlertConfig(payload: {
   messageThreadId?: string;
   timezone?: string;
   globalThresholds?: Partial<GlobalAlertThresholds>;
+  digest?: Partial<TelegramDigestConfig>;
 }): Promise<TelegramAlertConfigDTO> {
   return withAlertLock(async () => {
     const current = await readAlertConfig();
@@ -431,6 +505,28 @@ export async function updateAlertConfig(payload: {
     ),
   };
 
+  const d = payload.digest;
+  const nextDigest: TelegramDigestConfig = d
+    ? {
+        ...current.digest,
+        enabled: typeof d.enabled === 'boolean' ? d.enabled : current.digest.enabled,
+        frequency:
+          d.frequency === 'weekly'
+            ? 'weekly'
+            : d.frequency === 'daily'
+            ? 'daily'
+            : current.digest.frequency,
+        timeHHMM:
+          d.timeHHMM !== undefined
+            ? sanitizeTimeHHMM(d.timeHHMM, current.digest.timeHHMM)
+            : current.digest.timeHHMM,
+        dayOfWeek:
+          d.dayOfWeek !== undefined
+            ? clampInt(d.dayOfWeek, 0, 6, current.digest.dayOfWeek)
+            : current.digest.dayOfWeek,
+      }
+    : current.digest;
+
   const next: StoredAlertConfig = {
     ...current,
     enabled: typeof payload.enabled === 'boolean' ? payload.enabled : current.enabled,
@@ -439,6 +535,7 @@ export async function updateAlertConfig(payload: {
     messageThreadId: nextMessageThreadId,
     timezone: nextTimezone,
     globalThresholds: nextThresholds,
+    digest: nextDigest,
   };
 
     await persistAlertConfig(next);
@@ -899,6 +996,9 @@ export async function getEffectiveThresholdsForNode(
 export async function evaluateClusterAlerts(nodes: ServerNodeSummary[]): Promise<void> {
   return withAlertEvalLock(async () => {
     const config = await readAlertConfig();
+    if (isMaintenanceActive(config)) {
+      return;
+    }
     const creds = getEffectiveCredentials(config);
     const now = Date.now();
     const cooldownMs = config.globalThresholds.cooldownMinutes * 60 * 1000;
@@ -1574,8 +1674,10 @@ export async function dispatchNodePowerAlert(params: {
     .filter(Boolean)
     .join('\n');
 
+  const maintenanceMuted = !params.force && isMaintenanceActive(config);
   const hasCredentials = Boolean(creds.botToken && creds.chatId);
   const shouldSend =
+    !maintenanceMuted &&
     (params.force || (config.enabled && config.globalThresholds.powerAlert)) &&
     hasCredentials;
 
@@ -1583,7 +1685,9 @@ export async function dispatchNodePowerAlert(params: {
     ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
     : {
         sent: false,
-        statusText: !hasCredentials
+        statusText: maintenanceMuted
+          ? 'Ditahan (Mode Maintenance aktif)'
+          : !hasCredentials
           ? 'Telegram belum dikonfigurasi'
           : !config.enabled
           ? 'Notifikasi Telegram nonaktif'
@@ -1691,8 +1795,10 @@ export async function dispatchServerLoginAlert(params: {
     .filter(Boolean)
     .join('\n');
 
+  const maintenanceMuted = !params.force && isMaintenanceActive(config);
   const hasCredentials = Boolean(creds.botToken && creds.chatId);
   const shouldSend =
+    !maintenanceMuted &&
     (params.force || (config.enabled && config.globalThresholds.loginAlert)) &&
     hasCredentials;
 
@@ -1769,6 +1875,7 @@ export async function dispatchDomainAlert(params: {
     `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
   ].join('\n');
 
+  if (isMaintenanceActive(config)) return;
   const shouldSend =
     params.notifyTelegram && config.enabled && Boolean(creds.botToken && creds.chatId);
   const delivery = shouldSend
@@ -1823,6 +1930,7 @@ export async function dispatchSshBruteForceAlert(params: {
   nodeNotificationsEnabled?: boolean;
 }): Promise<void> {
   const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
   if (!config.globalThresholds.loginAlert) return;
   if (params.nodeNotificationsEnabled === false) return;
 
@@ -1864,5 +1972,277 @@ export async function dispatchSshBruteForceAlert(params: {
     });
   }
 }
+
+export async function setMaintenanceMode(params: {
+  durationMinutes: number;
+  reason?: string;
+}): Promise<TelegramAlertConfigDTO> {
+  return withAlertLock(async () => {
+    const config = await readAlertConfig();
+    const mins = Math.max(0, Math.min(10080, Math.round(Number(params.durationMinutes) || 0)));
+    const now = Date.now();
+    const cleanReason =
+      typeof params.reason === 'string' && params.reason.trim()
+        ? params.reason.trim().slice(0, 140)
+        : undefined;
+
+    const next: StoredAlertConfig = {
+      ...config,
+      maintenance:
+        mins > 0
+          ? {
+              until: new Date(now + mins * 60_000).toISOString(),
+              startedAt: new Date(now).toISOString(),
+              ...(cleanReason ? { reason: cleanReason } : {}),
+            }
+          : { until: null },
+    };
+
+    await persistAlertConfig(next);
+    return getAlertConfigDTO();
+  });
+}
+
+function getLocalClockParts(timeZone: string, date = new Date()): {
+  dateKey: string;
+  hhmm: string;
+  dayOfWeek: number;
+} {
+  const tz = normalizeTimeZone(timeZone);
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+    const dateKey = `${get('year')}-${get('month')}-${get('day')}`;
+    const hourRaw = get('hour') === '24' ? '00' : get('hour');
+    const hhmm = `${hourRaw.padStart(2, '0')}:${get('minute').padStart(2, '0')}`;
+    const wdMap: Record<string, number> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    const dayOfWeek = wdMap[get('weekday')] ?? date.getUTCDay();
+    return { dateKey, hhmm, dayOfWeek };
+  } catch {
+    return {
+      dateKey: date.toISOString().slice(0, 10),
+      hhmm: date.toISOString().slice(11, 16),
+      dayOfWeek: date.getUTCDay(),
+    };
+  }
+}
+
+function formatBytesShort(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+function buildClusterDigestHtml(
+  nodes: ServerNodeSummary[],
+  monitors: UptimeMonitorSummary[],
+  config: StoredAlertConfig
+): string {
+  const onlineCount = nodes.filter((n) => n.status !== 'offline').length;
+  const offlineCount = nodes.length - onlineCount;
+  const warnCount = nodes.filter((n) => n.status === 'warning' || n.status === 'critical').length;
+
+  const lines: string[] = [
+    `📊 <b>RINGKASAN KESEHATAN JAGAKU (${config.digest.frequency === 'weekly' ? 'MINGGUAN' : 'HARIAN'})</b>`,
+    `Status Cluster: <b>${onlineCount}/${nodes.length} Online</b>${offlineCount > 0 ? ` · 🔴 ${offlineCount} Offline` : ''}${warnCount > 0 ? ` · ⚠️ ${warnCount} Waspada` : ''}`,
+  ];
+
+  if (isMaintenanceActive(config) && config.maintenance.until) {
+    lines.push(
+      `🔇 <i>Mode Maintenance aktif s/d ${escapeHtml(formatAlertTime(config.timezone, new Date(config.maintenance.until)))}</i>`
+    );
+  }
+
+  lines.push('');
+  for (const node of nodes.slice(0, 12)) {
+    const icon =
+      node.status === 'offline'
+        ? '🔴'
+        : node.status === 'critical'
+        ? '🚨'
+        : node.status === 'warning'
+        ? '⚠️'
+        : '🟢';
+    if (!node.metrics || node.status === 'offline') {
+      lines.push(`${icon} <b>${escapeHtml(node.name)}</b> — Offline`);
+      continue;
+    }
+    const cpu = node.metrics.cpu.usagePercent.toFixed(0);
+    const ram = node.metrics.memory.usagePercent.toFixed(0);
+    const disk = node.metrics.storage.usagePercent.toFixed(0);
+    const temp =
+      typeof node.metrics.maxTempC === 'number' ? ` · ${Math.round(node.metrics.maxTempC)}°C` : '';
+    const bat =
+      node.metrics.battery?.present && typeof node.metrics.battery.percent === 'number'
+        ? ` · 🔋${Math.round(node.metrics.battery.percent)}%`
+        : '';
+    lines.push(
+      `${icon} <b>${escapeHtml(node.name)}</b> — CPU ${cpu}% · RAM ${ram}% · Disk ${disk}%${temp}${bat}`
+    );
+
+    const extras: string[] = [];
+    const traffic = node.metrics.network.traffic;
+    if (traffic) {
+      extras.push(
+        `Trafik bln: ${formatBytesShort(traffic.monthRxBytes + traffic.monthTxBytes)}`
+      );
+    }
+    const updates = node.metrics.systemUpdates?.upgradableCount ?? 0;
+    if (updates > 0) {
+      extras.push(`Update OS: ${updates}`);
+    }
+    const failedSsh = node.metrics.security?.failedSsh24hCount ?? 0;
+    if (failedSsh > 0) {
+      extras.push(`SSH gagal 24j: ${failedSsh}`);
+    }
+    if (extras.length > 0) {
+      lines.push(`   └ ${escapeHtml(extras.join(' · '))}`);
+    }
+  }
+
+  if (monitors.length > 0) {
+    const upMon = monitors.filter((m) => m.status === 'up' || m.status === 'degraded').length;
+    const downMon = monitors.filter((m) => m.status === 'down').length;
+    const expiringSsl = monitors.filter(
+      (m) => typeof m.certDaysRemaining === 'number' && m.certDaysRemaining <= 30
+    );
+    const expiringDom = monitors.filter(
+      (m) => typeof m.domainDaysRemaining === 'number' && m.domainDaysRemaining <= 30
+    );
+    lines.push('');
+    lines.push(
+      `🌐 <b>Domain & SSL:</b> ${upMon}/${monitors.length} Online${downMon > 0 ? ` · 🔴 ${downMon} Down` : ''}`
+    );
+    if (expiringSsl.length > 0) {
+      lines.push(
+        `   └ SSL ≤ 30 hari: ${escapeHtml(
+          expiringSsl.map((m) => `${m.name} (${m.certDaysRemaining}h)`).join(', ')
+        )}`
+      );
+    }
+    if (expiringDom.length > 0) {
+      lines.push(
+        `   └ Domain ≤ 30 hari: ${escapeHtml(
+          expiringDom.map((m) => `${m.name} (${m.domainDaysRemaining}h)`).join(', ')
+        )}`
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push(`• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`);
+  return lines.join('\n');
+}
+
+export async function sendTelegramDigestNow(
+  nodes: ServerNodeSummary[],
+  monitors: UptimeMonitorSummary[],
+  options?: { scheduledKey?: string }
+): Promise<AlertEvent> {
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+  if (!creds.botToken || !creds.chatId) {
+    throw new Error('Silakan isi Bot Token dan Chat ID Telegram terlebih dahulu.');
+  }
+
+  const html = buildClusterDigestHtml(nodes, monitors, config);
+  const delivery = await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId);
+
+  if (delivery.sent) {
+    await withAlertLock(async () => {
+      const latest = await readAlertConfig();
+      const nowIso = new Date().toISOString();
+      const key =
+        options?.scheduledKey || getLocalClockParts(latest.timezone).dateKey;
+      await persistAlertConfig({
+        ...latest,
+        digest: {
+          ...latest.digest,
+          lastSentKey: key,
+          lastSentAt: nowIso,
+        },
+      });
+    });
+  }
+
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: 'cluster',
+    nodeName: 'Ringkasan Cluster',
+    metric: 'test',
+    severity: 'info',
+    valueLabel: config.digest.frequency === 'weekly' ? 'Digest Mingguan' : 'Digest Harian',
+    thresholdLabel: `${nodes.length} server`,
+    message: `Laporan ringkas kesehatan cluster dikirim ke Telegram`,
+    telegramSent: delivery.sent,
+    telegramStatus: delivery.statusText,
+  };
+  await appendAlertEvent(event);
+
+  if (!delivery.sent) {
+    throw new Error(delivery.statusText);
+  }
+  return event;
+}
+
+let digestTimer: NodeJS.Timeout | null = null;
+export function startTelegramDigestScheduler(
+  getNodes: () => Promise<ServerNodeSummary[]>,
+  getMonitors: () => Promise<UptimeMonitorSummary[]>
+): void {
+  if (digestTimer) return;
+  const tick = async () => {
+    try {
+      const config = await readAlertConfig();
+      if (!config.digest.enabled) return;
+      const creds = getEffectiveCredentials(config);
+      if (!creds.botToken || !creds.chatId) return;
+
+      const clock = getLocalClockParts(config.timezone);
+      if (config.digest.frequency === 'weekly' && clock.dayOfWeek !== config.digest.dayOfWeek) {
+        return;
+      }
+      if (clock.hhmm !== config.digest.timeHHMM) return;
+
+      const scheduleKey = `${config.digest.frequency}:${clock.dateKey}`;
+      if (config.digest.lastSentKey === scheduleKey) return;
+
+      const [nodes, monitors] = await Promise.all([getNodes(), getMonitors()]);
+      await sendTelegramDigestNow(nodes, monitors, { scheduledKey: scheduleKey });
+    } catch {
+      // ignore transient scheduler errors
+    }
+  };
+
+  digestTimer = setInterval(() => {
+    void tick();
+  }, 45_000);
+  digestTimer.unref();
+}
+
 
 

@@ -1,19 +1,113 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, 'session-secret');
+const REVOKED_SESSIONS_FILE = path.join(DATA_DIR, 'revoked-sessions.json');
 
-const rawSessionSecret = (process.env.JAGAKU_SESSION_SECRET || '').trim();
-const SESSION_SECRET =
-  rawSessionSecret.length >= 16
-    ? rawSessionSecret
-    : crypto.randomBytes(32).toString('hex');
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours (without Remember Me)
+const envSessionDays = Number.parseInt((process.env.JAGAKU_SESSION_DAYS || '').trim(), 10);
+const REMEMBER_SESSION_DAYS =
+  Number.isFinite(envSessionDays) && envSessionDays >= 1
+    ? Math.min(90, envSessionDays)
+    : 30;
+const REMEMBER_TOKEN_TTL_MS = REMEMBER_SESSION_DAYS * 24 * 60 * 60 * 1000; // 30 days default
 
-const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const revokedTokens = new Set<string>();
+function loadOrCreateSessionSecret(): string {
+  const envSecret = (process.env.JAGAKU_SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) {
+    return envSecret;
+  }
+
+  try {
+    const existing = fsSync.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+    if (existing.length >= 32) {
+      return existing;
+    }
+  } catch {
+    // file does not exist yet
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fsSync.mkdirSync(DATA_DIR, { recursive: true });
+    fsSync.writeFileSync(SESSION_SECRET_FILE, generated, {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    });
+    return generated;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      try {
+        const existing = fsSync.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+        if (existing.length >= 32) {
+          return existing;
+        }
+      } catch {
+        // fall back to overwriting invalid/empty file below
+      }
+    }
+    try {
+      fsSync.mkdirSync(DATA_DIR, { recursive: true });
+      fsSync.writeFileSync(SESSION_SECRET_FILE, generated, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+    } catch {
+      // read-only filesystem fallback: keep in-memory secret
+    }
+    return generated;
+  }
+}
+
+function loadRevokedTokens(): Map<string, number> {
+  const map = new Map<string, number>();
+  const now = Date.now();
+  try {
+    const raw = fsSync.readFileSync(REVOKED_SESSIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    if (parsed && typeof parsed === 'object') {
+      for (const [jti, exp] of Object.entries(parsed)) {
+        if (typeof jti === 'string' && typeof exp === 'number' && exp > now) {
+          map.set(jti, exp);
+        }
+      }
+    }
+  } catch {
+    // no persisted revocations yet
+  }
+  return map;
+}
+
+function persistRevokedTokens(): void {
+  const now = Date.now();
+  const payload: Record<string, number> = {};
+  for (const [jti, exp] of revokedTokens.entries()) {
+    if (exp > now) {
+      payload[jti] = exp;
+    } else {
+      revokedTokens.delete(jti);
+    }
+  }
+  void (async () => {
+    try {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      const tmp = `${REVOKED_SESSIONS_FILE}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(tmp, REVOKED_SESSIONS_FILE);
+    } catch {
+      // non-fatal if filesystem is read-only
+    }
+  })();
+}
+
+const SESSION_SECRET = loadOrCreateSessionSecret();
+const revokedTokens = loadRevokedTokens();
 
 interface StoredAdminCredential {
   username: string;
@@ -24,7 +118,8 @@ interface StoredAdminCredential {
 interface SessionPayload {
   sub: string;
   jti: string;
-  scope?: 'session' | 'terminal';
+  scope?: 'session' | 'terminal' | 'totp_challenge';
+  rememberMe?: boolean;
   iat: number;
   exp: number;
 }
@@ -91,14 +186,15 @@ function verifyConstantTimeString(input: string, expected: string): boolean {
   return crypto.timingSafeEqual(inputDigest, expectedDigest);
 }
 
-export function issueSessionToken(username: string): string {
+export function issueSessionToken(username: string, rememberMe = false): string {
   const now = Date.now();
+  const ttl = rememberMe ? REMEMBER_TOKEN_TTL_MS : TOKEN_TTL_MS;
   const payload: SessionPayload = {
     sub: username,
     jti: crypto.randomBytes(16).toString('hex'),
     scope: 'session',
     iat: now,
-    exp: now + TOKEN_TTL_MS,
+    exp: now + ttl,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
@@ -128,6 +224,24 @@ export function issueTerminalUnlockToken(
     .update(encodedPayload)
     .digest('base64url');
   return { token: `${encodedPayload}.${sig}`, expiresAt };
+}
+
+export function issueTotpChallengeToken(username: string, rememberMe = false): string {
+  const now = Date.now();
+  const payload: SessionPayload = {
+    sub: username,
+    jti: crypto.randomBytes(16).toString('hex'),
+    scope: 'totp_challenge',
+    rememberMe: Boolean(rememberMe),
+    iat: now,
+    exp: now + 5 * 60_000, // 5 minutes
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${sig}`;
 }
 
 function verifySignedPayload(token: string): SessionPayload | null {
@@ -177,14 +291,48 @@ export function verifyTerminalUnlockToken(
   return payload;
 }
 
-export function revokeSessionToken(jti: string): void {
-  revokedTokens.add(jti);
+export function verifyTotpChallengeToken(token: string): SessionPayload | null {
+  const payload = verifySignedPayload(token);
+  if (!payload || payload.scope !== 'totp_challenge') return null;
+  return payload;
+}
+
+export function assertLoginRateLimit(clientIp: string): void {
+  const now = Date.now();
+  const record = loginAttempts.get(clientIp);
+  if (record && now < record.resetAt && record.count >= MAX_FAILED_ATTEMPTS) {
+    throw new Error('Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.');
+  }
+  if (record && now >= record.resetAt) {
+    loginAttempts.delete(clientIp);
+  }
+}
+
+export function recordLoginFailure(clientIp: string): void {
+  const now = Date.now();
+  const prev = loginAttempts.get(clientIp);
+  if (!prev || now >= prev.resetAt) {
+    loginAttempts.set(clientIp, { count: 1, resetAt: now + LOCK_WINDOW_MS });
+  } else {
+    loginAttempts.set(clientIp, { count: prev.count + 1, resetAt: prev.resetAt });
+  }
+}
+
+export function clearLoginFailures(clientIp: string): void {
+  loginAttempts.delete(clientIp);
+}
+
+export function revokeSessionToken(jti: string, exp?: number): void {
+  const expiry = typeof exp === 'number' && exp > Date.now() ? exp : Date.now() + TOKEN_TTL_MS;
+  revokedTokens.set(jti, expiry);
+  persistRevokedTokens();
 }
 
 export function revokeRawToken(token: string): void {
   const payload = verifySignedPayload(token);
   if (payload?.jti) {
-    revokedTokens.add(payload.jti);
+    revokedTokens.set(payload.jti, payload.exp);
+    persistRevokedTokens();
   }
 }
 
@@ -219,7 +367,8 @@ export async function getAuthStatus(authHeader?: string): Promise<{
 
 export async function claimInitialAdmin(
   usernameRaw: string,
-  passwordRaw: string
+  passwordRaw: string,
+  rememberMe = false
 ): Promise<{ token: string; username: string }> {
   const envPass = getEnvPasscode();
   if (envPass) {
@@ -259,7 +408,7 @@ export async function claimInitialAdmin(
     throw err;
   }
 
-  const token = issueSessionToken(username);
+  const token = issueSessionToken(username, rememberMe);
   return { token, username };
 }
 
@@ -326,10 +475,11 @@ export async function verifyUserPassword(
 export async function authenticateUser(
   clientIp: string,
   usernameRaw: string,
-  passwordRaw: string
+  passwordRaw: string,
+  rememberMe = false
 ): Promise<{ token: string; username: string }> {
   const resolvedUsername = await verifyUserCredential(clientIp, usernameRaw, passwordRaw);
-  const token = issueSessionToken(resolvedUsername);
+  const token = issueSessionToken(resolvedUsername, rememberMe);
   return { token, username: resolvedUsername };
 }
 

@@ -18,7 +18,7 @@ import type { AlertEvent } from '../types/system';
 import { formatTimeInTz } from '../utils/time';
 
 export type NavTab = 'overview' | 'docker' | 'files' | 'appstore' | 'monitor';
-export type TopBarMonitorSubTab = 'cluster' | 'docker' | 'configs';
+export type TopBarMonitorSubTab = 'cluster' | 'uptime' | 'alerts' | 'docker' | 'nginx' | 'pm2';
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -74,52 +74,45 @@ export const TopBar: React.FC<TopBarProps> = ({
   const headerItems: HeaderMenuItem[] = [
     {
       id: 'overview',
-      labelId: 'Ikhtisar',
+      labelId: 'Overview',
       labelEn: 'Overview',
       isActive: (tab) => tab === 'overview',
       onClick: () => onSelectTab('overview'),
     },
     {
-      id: 'cluster-docker',
-      labelId: 'Docker Server',
-      labelEn: 'Docker Servers',
-      isActive: (tab, sub) => tab === 'monitor' && sub === 'docker',
-      onClick: () => {
-        if (onSelectMonitorSubTab) {
-          onSelectMonitorSubTab('docker');
-        } else {
-          onSelectTab('monitor');
-        }
-      },
-    },
-    {
-      id: 'cluster-configs',
-      labelId: 'Config & Log',
-      labelEn: 'Configs & Logs',
-      isActive: (tab, sub) => tab === 'monitor' && sub === 'configs',
-      onClick: () => {
-        if (onSelectMonitorSubTab) {
-          onSelectMonitorSubTab('configs');
-        } else {
-          onSelectTab('monitor');
-        }
-      },
-    },
-    {
-      id: 'files',
-      labelId: 'Berkas',
-      labelEn: 'Files',
-      isActive: (tab) => tab === 'files',
-      onClick: () => onSelectTab('files'),
-    },
-    {
       id: 'monitor',
       labelId: 'Monitor',
       labelEn: 'Monitor',
-      isActive: (tab, sub) => tab === 'monitor' && sub !== 'docker' && sub !== 'configs',
+      isActive: (tab, sub) => tab === 'monitor' && sub !== 'uptime' && sub !== 'alerts',
       onClick: () => {
         if (onSelectMonitorSubTab) {
           onSelectMonitorSubTab('cluster');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'domain-ssl',
+      labelId: 'Domain & SSL',
+      labelEn: 'Domain & SSL',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'uptime',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('uptime');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'notification',
+      labelId: 'Notification',
+      labelEn: 'Notification',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'alerts',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('alerts');
         } else {
           onSelectTab('monitor');
         }

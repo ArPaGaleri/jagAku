@@ -9,6 +9,7 @@ import { DockerView } from './components/DockerView';
 import { FileManagerView } from './components/FileManagerView';
 import { AppStoreView } from './components/AppStoreView';
 import { MonitorView, type MonitorSubTab } from './components/MonitorView';
+import { TotpSettingsModal } from './components/TotpSettingsModal';
 import { formatTimeInTz, setConfiguredTimeZone } from './utils/time';
 import { formatAlertNotificationTitle, resolveAlertDeepLink } from './utils/format';
 import {
@@ -56,6 +57,7 @@ export default function App() {
   });
   const [fileInitialPath, setFileInitialPath] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showTotpModal, setShowTotpModal] = useState(false);
 
   useEffect(() => {
     try {
@@ -144,14 +146,15 @@ export default function App() {
   const rateLimitedUntilRef = useRef(0);
   const [monitorSubTab, setMonitorSubTab] = useState<MonitorSubTab>(() => {
     try {
-      const saved = localStorage.getItem('jagaku_monitor_subtab') as MonitorSubTab;
+      const saved = localStorage.getItem('jagaku_monitor_subtab');
+      if (saved === 'configs') return 'nginx';
       if (
         saved &&
-        ['cluster', 'docker', 'telemetry', 'terminal', 'uptime', 'configs', 'alerts'].includes(
+        ['cluster', 'docker', 'telemetry', 'terminal', 'uptime', 'nginx', 'pm2', 'alerts'].includes(
           saved
         )
       ) {
-        return saved;
+        return saved as MonitorSubTab;
       }
     } catch {
       // ignore
@@ -691,9 +694,14 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={(tab) => handleNavigate(tab)}
-        isConfigsActive={activeTab === 'monitor' && monitorSubTab === 'configs'}
-        onOpenConfigs={() => {
-          setMonitorSubTab('configs');
+        isNginxActive={activeTab === 'monitor' && monitorSubTab === 'nginx'}
+        onOpenNginx={() => {
+          setMonitorSubTab('nginx');
+          setActiveTab('monitor');
+        }}
+        isPm2Active={activeTab === 'monitor' && monitorSubTab === 'pm2'}
+        onOpenPm2={() => {
+          setMonitorSubTab('pm2');
           setActiveTab('monitor');
         }}
         isClusterDockerActive={activeTab === 'monitor' && monitorSubTab === 'docker'}
@@ -725,6 +733,7 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         authUsername={authUsername}
+        onOpenSecurity2FA={() => setShowTotpModal(true)}
         onLogout={() => void handleLogout()}
       />
 
@@ -930,6 +939,11 @@ export default function App() {
           })}
         </div>
       )}
+      <TotpSettingsModal
+        open={showTotpModal}
+        onClose={() => setShowTotpModal(false)}
+        authFetch={authFetch}
+      />
       <OfflineIndicator />
     </div>
   );

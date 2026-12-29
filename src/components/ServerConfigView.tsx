@@ -150,6 +150,14 @@ interface ServerConfigViewProps {
   onSelectNodeId: (nodeId: string) => void;
   onRefreshCluster: () => Promise<void>;
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  activeTool?: ToolTab;
+  hideToolTabs?: boolean;
+  hideServerBar?: boolean;
+  hideDockerContainerTable?: boolean;
+  selectedDockerContainerName?: string;
+  onSelectDockerContainerName?: (name: string) => void;
+  composeSectionRef?: React.RefObject<HTMLDivElement | null>;
+  dockerLogsSectionRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 type ToolTab = 'nginx' | 'pm2' | 'docker';
@@ -162,9 +170,19 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
   onSelectNodeId,
   onRefreshCluster,
   authFetch,
+  activeTool,
+  hideToolTabs = false,
+  hideServerBar = false,
+  hideDockerContainerTable = false,
+  selectedDockerContainerName,
+  onSelectDockerContainerName,
+  composeSectionRef,
+  dockerLogsSectionRef,
 }) => {
   const { pick } = useI18n();
-  const [toolTab, setToolTab] = useState<ToolTab>('nginx');
+  const [localToolTab, setLocalToolTab] = useState<ToolTab>(activeTool ?? 'nginx');
+  const toolTab: ToolTab = activeTool ?? localToolTab;
+  const showToolTabs = !hideToolTabs && !activeTool;
   const [nodeMode, setNodeMode] = useState<'local' | 'pull' | 'push'>('local');
   const [snapshot, setSnapshot] = useState<ServerToolsSnapshot | null>(null);
   const [loadingTools, setLoadingTools] = useState(false);
@@ -208,11 +226,30 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
   const selectedComposePathRef = useRef('');
   selectedComposePathRef.current = selectedComposePath;
   const [composeEditorContent, setComposeEditorContent] = useState('');
-  const [selectedDockerContainer, setSelectedDockerContainer] = useState('');
+  const [selectedDockerContainer, setSelectedDockerContainer] = useState(
+    selectedDockerContainerName ?? ''
+  );
   const [dockerLogQuery, setDockerLogQuery] = useState('');
   const [dockerLogLimit, setDockerLogLimit] = useState(120);
   const [dockerLogs, setDockerLogs] = useState<LogViewerResponse | null>(null);
   const [loadingDockerLogs, setLoadingDockerLogs] = useState(false);
+
+  const selectedDockerContainerNameRef = useRef(selectedDockerContainerName ?? '');
+  selectedDockerContainerNameRef.current = selectedDockerContainerName ?? '';
+
+  useEffect(() => {
+    if (selectedDockerContainerName) {
+      setSelectedDockerContainer(selectedDockerContainerName);
+    }
+  }, [selectedDockerContainerName]);
+
+  const handleSelectDockerContainer = useCallback(
+    (name: string) => {
+      setSelectedDockerContainer(name);
+      onSelectDockerContainerName?.(name);
+    },
+    [onSelectDockerContainerName]
+  );
 
   const selectedNode = clusterNodes.find((n) => n.id === selectedNodeId) ?? clusterNodes[0];
   const activeId = selectedNode?.id ?? 'local-node';
@@ -268,12 +305,14 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
         const containers = data.snapshot.dockerContainers ?? [];
         if (containers.length > 0) {
           setSelectedDockerContainer((prev) => {
+            const preferred = selectedDockerContainerNameRef.current;
+            if (preferred && containers.some((c) => c.name === preferred)) return preferred;
             if (prev && containers.some((c) => c.name === prev)) return prev;
             const running = containers.find((c) => c.status === 'running');
             return (running ?? containers[0]).name;
           });
         } else {
-          setSelectedDockerContainer('');
+          setSelectedDockerContainer(selectedDockerContainerNameRef.current || '');
         }
       }
     } catch (err) {
@@ -350,16 +389,19 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
   }, [fetchTools]);
 
   useEffect(() => {
+    if (toolTab !== 'nginx') return;
     void fetchNginxLogs();
-  }, [fetchNginxLogs]);
+  }, [fetchNginxLogs, toolTab]);
 
   useEffect(() => {
+    if (toolTab !== 'pm2') return;
     void fetchPm2Logs(false);
-  }, [fetchPm2Logs]);
+  }, [fetchPm2Logs, toolTab]);
 
   useEffect(() => {
+    if (toolTab !== 'docker') return;
     void fetchDockerLogs(false);
-  }, [fetchDockerLogs]);
+  }, [fetchDockerLogs, toolTab]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -452,13 +494,11 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
         type: data.queued ? 'pending' : data.ok === false ? 'err' : 'ok',
         text: data.message ?? 'Perintah berhasil diproses.',
       });
-      await Promise.all([
-        fetchTools(),
-        fetchNginxLogs(),
-        fetchPm2Logs(),
-        fetchDockerLogs(),
-        onRefreshCluster(),
-      ]);
+      const refreshTasks: Promise<unknown>[] = [fetchTools(), onRefreshCluster()];
+      if (toolTab === 'nginx') refreshTasks.push(fetchNginxLogs());
+      else if (toolTab === 'pm2') refreshTasks.push(fetchPm2Logs());
+      else if (toolTab === 'docker') refreshTasks.push(fetchDockerLogs());
+      await Promise.all(refreshTasks);
     } catch (err) {
       setFeedback({ type: 'err', text: (err as Error).message });
     } finally {
@@ -482,77 +522,85 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Server Switcher & Tool Mode Selector */}
-      <div className="neo-card rounded-2xl p-4 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] items-start md:items-center gap-4">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 shrink-0">Server:</span>
-          {clusterNodes.map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              onClick={() => onSelectNodeId(node.id)}
-              className={`px-3 py-1.5 text-xs font-bold rounded-xl border-2 transition-colors whitespace-nowrap shrink-0 ${
-                activeId === node.id
-                  ? 'bg-[#F5C518] text-zinc-950 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                  : 'bg-[#FAF9F6] dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700 hover:border-zinc-900'
-              }`}
-            >
-              {node.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-start md:justify-end gap-2 shrink-0">
-          <div className="flex items-center gap-1 p-1 bg-[#FAF9F6] dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setToolTab('nginx')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 ${
-                toolTab === 'nginx'
-                  ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
-              }`}
-            >
-              <FileCode2 className="w-3.5 h-3.5" />
-              <span>Nginx</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setToolTab('pm2')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 ${
-                toolTab === 'pm2'
-                  ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
-              }`}
-            >
-              <Cpu className="w-3.5 h-3.5" />
-              <span>PM2</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setToolTab('docker')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 ${
-                toolTab === 'docker'
-                  ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
-              }`}
-            >
-              <Box className="w-3.5 h-3.5" />
-              <span>Docker</span>
-            </button>
+      {(!hideServerBar || showToolTabs) && (
+        <div className="neo-card rounded-2xl p-4 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] items-start md:items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 shrink-0">Server:</span>
+            {clusterNodes.map((node) => (
+              <button
+                key={node.id}
+                type="button"
+                onClick={() => onSelectNodeId(node.id)}
+                className={`px-3 py-1.5 text-xs font-bold rounded-xl border-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeId === node.id
+                    ? 'bg-[#F5C518] text-zinc-950 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
+                    : 'bg-[#FAF9F6] dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700 hover:border-zinc-900'
+                }`}
+              >
+                {node.name}
+              </button>
+            ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              void Promise.all([fetchTools(), fetchNginxLogs(), fetchPm2Logs(), fetchDockerLogs()])
-            }
-            className="neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingTools ? 'animate-spin' : ''}`} />
-            <span>{pick('Muat Ulang', 'Refresh')}</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-start md:justify-end gap-2 shrink-0">
+            {showToolTabs && (
+              <div className="flex items-center gap-1 p-1 bg-[#FAF9F6] dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-700 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setLocalToolTab('nginx')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 ${
+                    toolTab === 'nginx'
+                      ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
+                  }`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  <span>Nginx</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocalToolTab('pm2')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 ${
+                    toolTab === 'pm2'
+                      ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
+                  }`}
+                >
+                  <Cpu className="w-3.5 h-3.5" />
+                  <span>PM2</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocalToolTab('docker')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 ${
+                    toolTab === 'docker'
+                      ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
+                  }`}
+                >
+                  <Box className="w-3.5 h-3.5" />
+                  <span>Docker</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const tasks: Promise<unknown>[] = [fetchTools()];
+                if (toolTab === 'nginx') tasks.push(fetchNginxLogs());
+                else if (toolTab === 'pm2') tasks.push(fetchPm2Logs());
+                else if (toolTab === 'docker') tasks.push(fetchDockerLogs());
+                void Promise.all(tasks);
+              }}
+              className="neo-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingTools ? 'animate-spin' : ''}`} />
+              <span>{pick('Muat Ulang', 'Refresh')}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {toolsError && (
         <div className="neo-card rounded-xl px-4 py-3 text-xs font-bold bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300">
@@ -586,15 +634,29 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
         <div className="neo-card rounded-2xl p-6 text-xs space-y-2">
           <p className="font-extrabold text-zinc-950 dark:text-zinc-50 text-sm">
             {pick(
-              `Menunggu Data Nginx, PM2, & Docker dari Push Agent (${selectedNode?.name})`,
-              `Waiting for Nginx, PM2, & Docker data from Push Agent (${selectedNode?.name})`
+              `Menunggu Data ${
+                toolTab === 'nginx' ? 'Nginx' : toolTab === 'pm2' ? 'PM2' : 'Docker'
+              } dari Push Agent (${selectedNode?.name})`,
+              `Waiting for ${
+                toolTab === 'nginx' ? 'Nginx' : toolTab === 'pm2' ? 'PM2' : 'Docker'
+              } data from Push Agent (${selectedNode?.name})`
             )}
           </p>
           <p className="text-zinc-600 dark:text-zinc-400">
-            {pick(
-              'Server ini memakai mode Push Agent. Perbarui skrip jagaku-agent.sh melalui menu Semua Server → Pengaturan Server → Putar Token & Skrip agar agen mengirimkan status nginx -t, log akses/error, proses PM2, serta file & log Docker Compose secara berkala.',
-              'This server uses Push Agent mode. Update jagaku-agent.sh via All Servers → Server Settings → Rotate Token & Script so the agent reports nginx -t status, access/error logs, PM2 processes, and Docker Compose files & logs periodically.'
-            )}
+            {toolTab === 'nginx'
+              ? pick(
+                  'Server ini memakai mode Push Agent. Perbarui skrip jagaku-agent.sh melalui menu Semua Server → Pengaturan Server → Putar Token & Skrip agar agen mengirimkan status nginx -t, file config, serta log akses/error Nginx secara berkala.',
+                  'This server uses Push Agent mode. Update jagaku-agent.sh via All Servers → Server Settings → Rotate Token & Script so the agent reports nginx -t status, config files, and Nginx access/error logs periodically.'
+                )
+              : toolTab === 'pm2'
+              ? pick(
+                  'Server ini memakai mode Push Agent. Perbarui skrip jagaku-agent.sh melalui menu Semua Server → Pengaturan Server → Putar Token & Skrip agar agen mengirimkan daftar proses, file ecosystem, dan log PM2 secara berkala.',
+                  'This server uses Push Agent mode. Update jagaku-agent.sh via All Servers → Server Settings → Rotate Token & Script so the agent reports PM2 processes, ecosystem files, and logs periodically.'
+                )
+              : pick(
+                  'Server ini memakai mode Push Agent. Perbarui skrip jagaku-agent.sh melalui menu Semua Server → Pengaturan Server → Putar Token & Skrip agar agen mengirimkan file Docker Compose serta log container secara berkala.',
+                  'This server uses Push Agent mode. Update jagaku-agent.sh via All Servers → Server Settings → Rotate Token & Script so the agent reports Docker Compose files and container logs periodically.'
+                )}
           </p>
         </div>
       )}
@@ -1302,7 +1364,7 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
 
       {/* TAB 3: DOCKER CONTAINERS, COMPOSE MANAGER & LOG VIEWER */}
       {toolTab === 'docker' && (
-        <div className="space-y-6">
+        <div ref={composeSectionRef} className="space-y-6 scroll-mt-20">
           {/* Manual Docker Compose Locations Bar */}
           <div className="neo-card rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1728,6 +1790,7 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
           </div>
 
           {/* Docker Containers per Server */}
+          {!hideDockerContainerTable && (
           <div className="neo-card rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1925,9 +1988,10 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
               </table>
             </div>
           </div>
+          )}
 
           {/* Docker Container Log Viewer */}
-          <div className="neo-card rounded-2xl overflow-hidden">
+          <div ref={dockerLogsSectionRef} className="neo-card rounded-2xl overflow-hidden scroll-mt-20">
             <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-extrabold text-zinc-950 dark:text-zinc-50 flex items-center gap-1.5">
@@ -1936,7 +2000,7 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
                 </h3>
                 <select
                   value={selectedDockerContainer}
-                  onChange={(e) => setSelectedDockerContainer(e.target.value)}
+                  onChange={(e) => handleSelectDockerContainer(e.target.value)}
                   className="px-2.5 py-1 text-xs font-mono font-bold bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-900 dark:border-zinc-700 rounded-lg"
                 >
                   {dockerContainers.length === 0 && <option value="">Tidak ada container</option>}

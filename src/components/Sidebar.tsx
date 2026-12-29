@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard,
   Box,
+  Cpu,
   FolderOpen,
-  Store,
   Activity,
   FileCode2,
   Globe,
@@ -13,6 +13,7 @@ import {
   HardDrive,
   X,
   LogOut,
+  ShieldCheck,
 } from 'lucide-react';
 import type { NavTab } from './TopBar';
 import { BrandLogo } from './BrandLogo';
@@ -25,8 +26,10 @@ import { formatBytes, formatDuration, getPrimaryLocalIp } from '../utils/format'
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  isConfigsActive?: boolean;
-  onOpenConfigs?: () => void;
+  isNginxActive?: boolean;
+  onOpenNginx?: () => void;
+  isPm2Active?: boolean;
+  onOpenPm2?: () => void;
   isClusterDockerActive?: boolean;
   onOpenClusterDocker?: () => void;
   clusterRunningContainers?: number;
@@ -47,14 +50,17 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   authUsername: string;
+  onOpenSecurity2FA?: () => void;
   onLogout: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
-  isConfigsActive = false,
-  onOpenConfigs,
+  isNginxActive = false,
+  onOpenNginx,
+  isPm2Active = false,
+  onOpenPm2,
   isClusterDockerActive = false,
   onOpenClusterDocker,
   clusterRunningContainers = 0,
@@ -75,6 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
   authUsername,
+  onOpenSecurity2FA,
   onLogout,
 }) => {
   const { pick } = useI18n();
@@ -82,17 +89,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const storagePercent = metrics?.storage.usagePercent ?? 0;
 
-  const sidebarItems: {
-    id: NavTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }[] = [
-    { id: 'overview', label: pick('Ikhtisar Node', 'Node Overview'), icon: LayoutDashboard },
-    { id: 'docker', label: pick('Docker & Container', 'Docker & Containers'), icon: Box },
-    { id: 'files', label: pick('File Manager', 'File Manager'), icon: FolderOpen },
-    { id: 'appstore', label: 'App Store', icon: Store },
-    { id: 'monitor', label: pick('Monitor Sistem', 'System Monitor'), icon: Activity },
-  ];
+  const navBtnClass = (active: boolean) =>
+    `w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+      active
+        ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
+        : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+    }`;
+
+  const isOverviewActive = activeTab === 'overview';
+  const isSystemMonitorActive =
+    activeTab === 'monitor' &&
+    !(
+      isNginxActive ||
+      isPm2Active ||
+      isClusterDockerActive ||
+      isUptimeActive ||
+      isTerminalActive
+    );
+  const isDockerMergedActive = isClusterDockerActive || activeTab === 'docker';
+  const isFilesActive = activeTab === 'files';
 
   const content = (
     <div className="flex flex-col h-full bg-white dark:bg-[#18191e] border-r-2 border-zinc-900 dark:border-zinc-800 w-64">
@@ -114,79 +129,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {pick('Workspace Cloud', 'Cloud Workspace')}
           </p>
           <div className="space-y-1.5">
-            {sidebarItems.map((item) => {
-              const Icon = item.icon;
-              const active =
-                activeTab === item.id &&
-                !(
-                  item.id === 'monitor' &&
-                  (isConfigsActive || isClusterDockerActive || isUptimeActive || isTerminalActive)
-                );
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectTab(item.id);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                    active
-                      ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                      : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {item.id === 'docker' && (
-                    <span
-                      className={`text-[11px] font-mono tabular-nums ${
-                        active ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                      }`}
-                    >
-                      {runningContainers}/{totalContainers}
-                    </span>
-                  )}
-                  {item.id === 'monitor' && (
-                    <span
-                      className={`text-[11px] font-mono tabular-nums ${
-                        active ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                      }`}
-                    >
-                      {onlineNodes}/{totalNodes}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {onOpenTerminal && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenTerminal();
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isTerminalActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+            {/* 1. Node Overview */}
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('overview');
+                onCloseMobile();
+              }}
+              className={navBtnClass(isOverviewActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <LayoutDashboard className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('Ikhtisar Node', 'Node Overview')}</span>
+              </span>
+            </button>
+
+            {/* 2. System Monitor */}
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('monitor');
+                onCloseMobile();
+              }}
+              className={navBtnClass(isSystemMonitorActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <Activity className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('Monitor Sistem', 'System Monitor')}</span>
+              </span>
+              <span
+                className={`text-[11px] font-mono tabular-nums ${
+                  isSystemMonitorActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
                 }`}
               >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Terminal className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{pick('Terminal Server', 'Server Terminal')}</span>
-                </span>
-                <span
-                  className={`text-[10px] font-mono ${
-                    isTerminalActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                  }`}
-                >
-                  SSH/PTY
-                </span>
-              </button>
-            )}
+                {onlineNodes}/{totalNodes}
+              </span>
+            </button>
+
+            {/* 3. Domain Monitor */}
             {onOpenUptime && (
               <button
                 type="button"
@@ -194,11 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onOpenUptime();
                   onCloseMobile();
                 }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isUptimeActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
+                className={navBtnClass(isUptimeActive)}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Globe className="w-4 h-4 shrink-0" />
@@ -213,58 +189,121 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </button>
             )}
-            {onOpenClusterDocker && (
-              <button
-                type="button"
-                onClick={() => {
+
+            {/* 4. Docker & Containers (= Docker Servers) */}
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenClusterDocker) {
                   onOpenClusterDocker();
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isClusterDockerActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+                } else {
+                  onSelectTab('docker');
+                }
+                onCloseMobile();
+              }}
+              className={navBtnClass(isDockerMergedActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <Box className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('Docker & Containers', 'Docker & Containers')}</span>
+              </span>
+              <span
+                className={`text-[11px] font-mono tabular-nums ${
+                  isDockerMergedActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
                 }`}
               >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Box className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{pick('Docker Server', 'Docker Servers')}</span>
-                </span>
-                <span
-                  className={`text-[11px] font-mono tabular-nums ${
-                    isClusterDockerActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
-                  }`}
-                >
-                  {clusterRunningContainers}/{clusterTotalContainers}
-                </span>
-              </button>
-            )}
-            {onOpenConfigs && (
+                {onOpenClusterDocker
+                  ? `${clusterRunningContainers}/${clusterTotalContainers}`
+                  : `${runningContainers}/${totalContainers}`}
+              </span>
+            </button>
+
+            {/* 5. Nginx Server */}
+            {onOpenNginx && (
               <button
                 type="button"
                 onClick={() => {
-                  onOpenConfigs();
+                  onOpenNginx();
                   onCloseMobile();
                 }}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isConfigsActive
-                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
-                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
-                }`}
+                className={navBtnClass(isNginxActive)}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <FileCode2 className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{pick('Config & Log', 'Configs & Logs')}</span>
+                  <span className="truncate">Nginx Server</span>
                 </span>
                 <span
                   className={`text-[10px] font-mono ${
-                    isConfigsActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
+                    isNginxActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
                   }`}
                 >
-                  Nginx/PM2/Docker
+                  Config/Log
                 </span>
               </button>
             )}
+
+            {/* 6. PM2 Services */}
+            {onOpenPm2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenPm2();
+                  onCloseMobile();
+                }}
+                className={navBtnClass(isPm2Active)}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Cpu className="w-4 h-4 shrink-0" />
+                  <span className="truncate">PM2 Services</span>
+                </span>
+                <span
+                  className={`text-[10px] font-mono ${
+                    isPm2Active ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
+                  }`}
+                >
+                  Process
+                </span>
+              </button>
+            )}
+
+            {/* 7. Server Terminal */}
+            {onOpenTerminal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenTerminal();
+                  onCloseMobile();
+                }}
+                className={navBtnClass(isTerminalActive)}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Terminal className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{pick('Terminal Server', 'Server Terminal')}</span>
+                </span>
+                <span
+                  className={`text-[10px] font-mono ${
+                    isTerminalActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
+                  }`}
+                >
+                  SSH/PTY
+                </span>
+              </button>
+            )}
+
+            {/* 8. File Manager */}
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('files');
+                onCloseMobile();
+              }}
+              className={navBtnClass(isFilesActive)}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <FolderOpen className="w-4 h-4 shrink-0" />
+                <span className="truncate">{pick('File Manager', 'File Manager')}</span>
+              </span>
+            </button>
           </div>
         </div>
 
@@ -376,15 +415,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onLogout}
-            title={pick('Keluar sesi', 'Sign out')}
-            aria-label={pick('Keluar sesi', 'Sign out')}
-            className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            {onOpenSecurity2FA && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  onOpenSecurity2FA();
+                }}
+                title={pick('Keamanan & 2FA (TOTP)', 'Security & 2FA (TOTP)')}
+                aria-label={pick('Keamanan & 2FA (TOTP)', 'Security & 2FA (TOTP)')}
+                className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-[#F5C518]/20 hover:text-zinc-950 dark:hover:text-[#F5C518] transition-colors shrink-0"
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onLogout}
+              title={pick('Keluar sesi', 'Sign out')}
+              aria-label={pick('Keluar sesi', 'Sign out')}
+              className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
