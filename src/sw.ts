@@ -1,4 +1,3 @@
-import { clientsClaim } from 'workbox-core';
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst } from 'workbox-strategies';
@@ -7,9 +6,6 @@ import { ExpirationPlugin } from 'workbox-expiration';
 
 // Exactly one reference to self.__WB_MANIFEST is required by workbox-build injectManifest
 declare const self: any;
-
-self.skipWaiting();
-clientsClaim();
 
 try {
   cleanupOutdatedCaches();

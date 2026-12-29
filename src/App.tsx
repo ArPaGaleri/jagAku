@@ -484,6 +484,46 @@ export default function App() {
     }
   }, [browserNotifEnabled, authFetch]);
 
+  const handleTestBrowserNotif = useCallback(async (): Promise<{
+    ok: boolean;
+    message?: string;
+  }> => {
+    try {
+      const res = await authFetch('/api/alerts/push/test', { method: 'POST' });
+      const data = (await res.json().catch(() => ({}))) as {
+        event?: AlertEvent;
+        error?: string;
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          message:
+            data.error ||
+            pick('Gagal mengirim tes notifikasi Web Push PWA.', 'Failed to send PWA Web Push test.'),
+        };
+      }
+      const delivered = data.event?.pwaDeliveredCount ?? 0;
+      void fetchAllData();
+      return {
+        ok: true,
+        message:
+          delivered > 0
+            ? pick(
+                `Tes Web Push terkirim ke ${delivered} perangkat PWA!`,
+                `Web Push test sent to ${delivered} PWA device(s)!`
+              )
+            : pick('Tes Web Push berhasil diproses.', 'Web Push test processed.'),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          (err as Error)?.message ||
+          pick('Gagal mengirim tes notifikasi Web Push PWA.', 'Failed to send PWA Web Push test.'),
+      };
+    }
+  }, [authFetch, fetchAllData, pick]);
+
   useEffect(() => {
     if (!authToken) return;
     if (
@@ -802,6 +842,7 @@ export default function App() {
           browserNotifSupported={typeof window !== 'undefined' && 'Notification' in window}
           browserNotifEnabled={browserNotifEnabled}
           onToggleBrowserNotif={() => void handleToggleBrowserNotif()}
+          onTestBrowserNotif={handleTestBrowserNotif}
           soundEnabled={soundEnabled}
           onToggleSound={handleToggleSound}
           onTestSound={() => handleTestSound('warning')}

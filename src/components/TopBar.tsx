@@ -43,6 +43,7 @@ interface TopBarProps {
   browserNotifSupported?: boolean;
   browserNotifEnabled?: boolean;
   onToggleBrowserNotif?: () => void;
+  onTestBrowserNotif?: () => Promise<{ ok: boolean; message?: string }>;
   soundEnabled?: boolean;
   onToggleSound?: () => void;
   onTestSound?: () => void;
@@ -73,12 +74,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   browserNotifSupported = false,
   browserNotifEnabled = false,
   onToggleBrowserNotif,
+  onTestBrowserNotif,
   soundEnabled = true,
   onToggleSound,
   onTestSound,
 }) => {
   const { lang, toggleLang, pick } = useI18n();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [pushTestBusy, setPushTestBusy] = useState(false);
+  const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const headerItems: HeaderMenuItem[] = [
@@ -331,21 +337,77 @@ export const TopBar: React.FC<TopBarProps> = ({
               )}
 
               {browserNotifSupported && onToggleBrowserNotif && (
-                <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-zinc-600 dark:text-zinc-400 font-medium">
-                    {pick('Notifikasi PWA & Web Push', 'PWA & Web Push Notifications')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onToggleBrowserNotif}
-                    className={`px-2 py-0.5 rounded-md font-bold border transition-colors ${
-                      browserNotifEnabled
-                        ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
-                        : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
-                    }`}
-                  >
-                    {browserNotifEnabled ? pick('Aktif', 'On') : pick('Aktifkan', 'Enable')}
-                  </button>
+                <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-600 dark:text-zinc-400 font-medium">
+                      {pick('Notifikasi PWA & Web Push', 'PWA & Web Push Notifications')}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onTestBrowserNotif && (
+                        <button
+                          type="button"
+                          disabled={pushTestBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (pushTestBusy) return;
+                            setPushTestBusy(true);
+                            setPushTestFeedback(null);
+                            void onTestBrowserNotif()
+                              .then((res) => {
+                                setPushTestFeedback({
+                                  ok: res.ok,
+                                  text:
+                                    res.message ||
+                                    (res.ok
+                                      ? pick('Tes PWA Push terkirim!', 'PWA Push test sent!')
+                                      : pick('Gagal mengirim tes push.', 'Failed to send push test.')),
+                                });
+                              })
+                              .catch((err) => {
+                                setPushTestFeedback({
+                                  ok: false,
+                                  text:
+                                    (err as Error)?.message ||
+                                    pick('Gagal mengirim tes push.', 'Failed to send push test.'),
+                                });
+                              })
+                              .finally(() => {
+                                setPushTestBusy(false);
+                              });
+                          }}
+                          className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-colors disabled:opacity-50"
+                          title={pick(
+                            'Kirim tes notifikasi Web Push ke seluruh perangkat PWA terdaftar',
+                            'Send a test Web Push notification to all registered PWA devices'
+                          )}
+                        >
+                          {pushTestBusy ? '...' : pick('Uji', 'Test')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onToggleBrowserNotif}
+                        className={`px-2 py-0.5 rounded-md font-bold border transition-colors ${
+                          browserNotifEnabled
+                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
+                            : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                        }`}
+                      >
+                        {browserNotifEnabled ? pick('Aktif', 'On') : pick('Aktifkan', 'Enable')}
+                      </button>
+                    </div>
+                  </div>
+                  {pushTestFeedback && (
+                    <p
+                      className={`text-[10px] font-semibold leading-snug ${
+                        pushTestFeedback.ok
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {pushTestFeedback.text}
+                    </p>
+                  )}
                 </div>
               )}
 
