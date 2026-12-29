@@ -471,13 +471,16 @@ export default function App() {
     }
 
     const res = await subscribeToPwaPush(authFetch);
-    if (res.ok || (typeof Notification !== 'undefined' && Notification.permission === 'granted')) {
+    if (res.ok) {
       setBrowserNotifEnabled(true);
       try {
         localStorage.setItem('jagaku_browser_notif', '1');
       } catch {
         // ignore
       }
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      // Keep local notification indicator off if push registration failed
+      setBrowserNotifEnabled(false);
     }
   }, [browserNotifEnabled, authFetch]);
 
@@ -486,10 +489,18 @@ export default function App() {
     if (
       isPushSupported() &&
       Notification.permission === 'granted' &&
-      localStorage.getItem('jagaku_browser_notif') !== '0'
+      localStorage.getItem('jagaku_pwa_push_enabled') === '1'
     ) {
       setBrowserNotifEnabled(true);
-      void subscribeToPwaPush(authFetch);
+      void subscribeToPwaPush(authFetch).then((res) => {
+        if (!res.ok) {
+          try {
+            localStorage.setItem('jagaku_pwa_push_enabled', '0');
+          } catch {
+            // ignore
+          }
+        }
+      });
     }
   }, [authToken, authFetch]);
 
