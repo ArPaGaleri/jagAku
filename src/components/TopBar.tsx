@@ -240,40 +240,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>{lang.toUpperCase()}</span>
         </button>
 
-        {onToggleSound && (
-          <button
-            type="button"
-            onClick={onToggleSound}
-            title={
-              soundEnabled
-                ? pick(
-                    'Suara notifikasi web aktif (klik untuk membisukan)',
-                    'Web alert sound enabled (click to mute)'
-                  )
-                : pick(
-                    'Suara notifikasi web dibisukan (klik untuk aktifkan)',
-                    'Web alert sound muted (click to unmute)'
-                  )
-            }
-            aria-label={
-              soundEnabled
-                ? pick('Bisukan suara alert web', 'Mute web alert sound')
-                : pick('Aktifkan suara alert web', 'Enable web alert sound')
-            }
-            className={`p-1.5 sm:p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-              soundEnabled
-                ? 'neo-btn-secondary text-zinc-800 dark:text-zinc-200'
-                : 'border-2 border-zinc-300 dark:border-zinc-700 text-zinc-400 dark:text-zinc-500 bg-zinc-100/70 dark:bg-zinc-900/60'
-            }`}
-          >
-            {soundEnabled ? (
-              <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-zinc-400" />
-            )}
-          </button>
-        )}
-
         <div className="relative" ref={popoverRef}>
           <button
             type="button"
