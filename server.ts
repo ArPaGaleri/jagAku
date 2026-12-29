@@ -1444,6 +1444,10 @@ async function bootstrap() {
     });
   }
 
+  httpServer.on('error', (err) => {
+    console.error('[jagaku] HTTP server error:', err);
+  });
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`jagAku server running on http://0.0.0.0:${PORT}`);
   });
@@ -1460,4 +1464,11 @@ async function bootstrap() {
   process.once('SIGINT', () => handleShutdownSignal('SIGINT'));
 }
 
-void bootstrap();
+process.on('unhandledRejection', (reason) => {
+  console.error('[jagaku] Unhandled rejection:', reason);
+});
+
+bootstrap().catch((err) => {
+  console.error('[jagaku] Fatal bootstrap error:', err);
+  process.exit(1);
+});
