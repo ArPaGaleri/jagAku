@@ -144,7 +144,7 @@ async function getSocketContainerStats(
 ): Promise<{ cpuPercent: number; memoryMb: number }> {
   const now = Date.now();
   const cached = socketStatsCache.get(id);
-  if (cached && now - cached.fetchedAt < 4500) {
+  if (cached && now - cached.fetchedAt < 12_000) {
     return { cpuPercent: cached.cpuPercent, memoryMb: cached.memoryMb };
   }
 
@@ -242,6 +242,12 @@ export async function listContainers(): Promise<{ mode: 'socket' | 'local'; cont
           .filter((c) => c.State === 'running')
           .slice(0, 30)
           .map((c) => c.Id);
+        const activeIdSet = new Set(runningIds);
+        for (const cachedId of socketStatsCache.keys()) {
+          if (!activeIdSet.has(cachedId)) {
+            socketStatsCache.delete(cachedId);
+          }
+        }
         const statsEntries = await Promise.all(
           runningIds.map(async (cid) => [cid, await getSocketContainerStats(cid)] as const)
         );

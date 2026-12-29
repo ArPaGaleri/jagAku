@@ -25,6 +25,15 @@ const PROTECTED_UNITS = new Set([
 ]);
 
 let systemdAvailableCache: { checkedAt: number; available: boolean } | null = null;
+const HOST_SERVICES_CACHE_TTL_MS = 15_000;
+let servicesCache: {
+  fetchedAt: number;
+  data: { mode: 'systemd' | 'local'; services: HostServiceMetric[] };
+} | null = null;
+let inFlightServicesPromise: Promise<{
+  mode: 'systemd' | 'local';
+  services: HostServiceMetric[];
+}> | null = null;
 
 export function isValidServiceUnitName(name: string): boolean {
   if (!name || name.includes('..') || name.includes('/')) return false;
@@ -103,18 +112,27 @@ async function saveLocalServicesStore(services: HostServiceMetric[]): Promise<vo
   await fs.writeFile(SERVICES_FILE, JSON.stringify(services, null, 2), 'utf8');
 }
 
-export async function listHostServices(): Promise<{
+export async function listHostServices(forceRefresh = false): Promise<{
   mode: 'systemd' | 'local';
   services: HostServiceMetric[];
 }> {
-  const hasSystemd = await detectSystemd();
-  if (hasSystemd) {
-    try {
-      const [{ stdout }, psResult] = await Promise.all([
-        runSystemctl(
-          ['list-units', '--type=service', '--all', '--no-pager', '--no-legend', '--plain'],
-          4000
-        ),
+  const now = Date.now();
+  if (!forceRefresh && servicesCache && now - servicesCache.fetchedAt < HOST_SERVICES_CACHE_TTL_MS) {
+    return servicesCache.data;
+  }
+  if (!forceRefresh && inFlightServicesPromise) {
+    return inFlightServicesPromise;
+  }
+
+  const task = (async (): Promise<{ mode: 'systemd' | 'local'; services: HostServiceMetric[] }> => {
+    const hasSystemd = await detectSystemd();
+    if (hasSystemd) {
+      try {
+        const [{ stdout }, psResult] = await Promise.all([
+          runSystemctl(
+            ['list-units', '--type=service', '--all', '--no-pager', '--no-legend', '--plain'],
+            4000
+          ),
         execFileAsync('ps', ['-eo', 'unit=,%cpu=,rss='], { timeout: 2500 }).catch(() => ({
           stdout: '',
         })),
@@ -167,10 +185,12 @@ export async function listHostServices(): Promise<{
       });
 
       if (services.length > 0) {
-        return {
-          mode: 'systemd',
+        const result = {
+          mode: 'systemd' as const,
           services: services.slice(0, 60),
         };
+        servicesCache = { fetchedAt: Date.now(), data: result };
+        return result;
       }
     } catch {
       // fallback to local store if systemctl query fails
@@ -178,7 +198,19 @@ export async function listHostServices(): Promise<{
   }
 
   const localServices = await ensureLocalServicesStore();
-  return { mode: 'local', services: localServices };
+  const fallbackResult = { mode: 'local' as const, services: localServices };
+  servicesCache = { fetchedAt: Date.now(), data: fallbackResult };
+  return fallbackResult;
+  })();
+
+  inFlightServicesPromise = task;
+  try {
+    return await task;
+  } finally {
+    if (inFlightServicesPromise === task) {
+      inFlightServicesPromise = null;
+    }
+  }
 }
 
 export interface ServiceAuditActor {
@@ -210,7 +242,8 @@ export async function performHostServiceAction(
   const hasSystemd = await detectSystemd();
   if (hasSystemd) {
     await runSystemctl([action, unitName], 10_000);
-    const list = await listHostServices();
+    servicesCache = null;
+    const list = await listHostServices(true);
     const found = list.services.find((s) => s.name === unitName);
     if (!actor?.skipAudit) {
       void recordServerActivity({
@@ -248,6 +281,7 @@ export async function performHostServiceAction(
   };
   services[idx] = updated;
   await saveLocalServicesStore(services);
+  servicesCache = null;
   if (!actor?.skipAudit) {
     void recordServerActivity({
       nodeId: actor?.nodeId ?? 'local-node',

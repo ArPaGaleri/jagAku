@@ -44,8 +44,14 @@ let inFlightMetricsPromise: Promise<SystemMetrics> | null = null;
 let cachedDiskHealth: { timestamp: number; items: DiskHealthInfo[] } | null = null;
 let inFlightDiskHealthPromise: Promise<DiskHealthInfo[]> | null = null;
 const DISK_HEALTH_TTL_MS = 60 * 60 * 1000; // 1 hour cache to keep CPU & disk I/O ultra-low
+const PARTITIONS_CACHE_TTL_MS = 15_000;
+const THERMAL_CACHE_TTL_MS = 10_000;
+const BATTERY_CACHE_TTL_MS = 15_000;
+let cachedPartitions: { timestamp: number; items: DiskPartitionInfo[] } | null = null;
+let cachedThermal: { timestamp: number; items: TemperatureSensor[] } | null = null;
+let cachedBattery: { timestamp: number; info: BatteryInfo } | null = null;
 const historyBuffer: TelemetryPoint[] = [];
-const MAX_HISTORY = 1800; // 1 hour at 2s intervals
+const MAX_HISTORY = 1200; // 1 hour at 3s intervals
 
 const VIRTUAL_FS_TYPES = new Set([
   'proc',
@@ -228,6 +234,10 @@ async function readDiskIoRates(now: number): Promise<{ readRateKbps: number; wri
 }
 
 async function readMountedPartitions(): Promise<DiskPartitionInfo[]> {
+  const now = Date.now();
+  if (cachedPartitions && now - cachedPartitions.timestamp < PARTITIONS_CACHE_TTL_MS) {
+    return cachedPartitions.items;
+  }
   const partitions: DiskPartitionInfo[] = [];
   const seenMounts = new Set<string>();
 
@@ -302,9 +312,11 @@ async function readMountedPartitions(): Promise<DiskPartitionInfo[]> {
   }
 
   // Prefer '/' first, then sort by total size descending, cap to 8 partitions
-  return partitions
+  const result = partitions
     .sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.totalBytes - a.totalBytes))
     .slice(0, 8);
+  cachedPartitions = { timestamp: Date.now(), items: result };
+  return result;
 }
 
 async function runSmartctlJson(devPath: string): Promise<Record<string, any> | null> {
@@ -551,6 +563,10 @@ async function readDiskHealthCached(): Promise<DiskHealthInfo[]> {
 }
 
 async function readThermalSensors(): Promise<TemperatureSensor[]> {
+  const now = Date.now();
+  if (cachedThermal && now - cachedThermal.timestamp < THERMAL_CACHE_TTL_MS) {
+    return cachedThermal.items;
+  }
   const sensors: TemperatureSensor[] = [];
   try {
     const entries = await fs.readdir('/sys/class/thermal');
@@ -616,10 +632,16 @@ async function readThermalSensors(): Promise<TemperatureSensor[]> {
       // hwmon unavailable
     }
   }
-  return sensors.slice(0, 8);
+  const result = sensors.slice(0, 8);
+  cachedThermal = { timestamp: Date.now(), items: result };
+  return result;
 }
 
 async function readBatteryInfo(): Promise<BatteryInfo> {
+  const now = Date.now();
+  if (cachedBattery && now - cachedBattery.timestamp < BATTERY_CACHE_TTL_MS) {
+    return cachedBattery.info;
+  }
   const fallback: BatteryInfo = {
     present: false,
     percent: null,
@@ -679,19 +701,24 @@ async function readBatteryInfo(): Promise<BatteryInfo> {
     }
 
     if (capacities.length === 0) {
-      return acConnected !== undefined ? { ...fallback, acConnected } : fallback;
+      const info = acConnected !== undefined ? { ...fallback, acConnected } : fallback;
+      cachedBattery = { timestamp: Date.now(), info };
+      return info;
     }
 
     const avgPct = Number(
       (capacities.reduce((sum, v) => sum + v, 0) / capacities.length).toFixed(1)
     );
-    return {
+    const info: BatteryInfo = {
       present: true,
       percent: avgPct,
       status: resolvedStatus,
       acConnected,
     };
+    cachedBattery = { timestamp: Date.now(), info };
+    return info;
   } catch {
+    cachedBattery = { timestamp: Date.now(), info: fallback };
     return fallback;
   }
 }
@@ -983,7 +1010,7 @@ export function startTelemetrySampler(getDockerMode: () => 'socket' | 'local') {
   void sample();
   const timer = setInterval(() => {
     void sample();
-  }, 2000);
+  }, 3000);
   timer.unref();
 }
 

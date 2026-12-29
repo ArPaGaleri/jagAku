@@ -1152,7 +1152,10 @@ export async function triggerUptimeCheck(id: string): Promise<UptimeMonitorSumma
 }
 
 export function startUptimeMonitor(): void {
+  let tickInFlight = false;
   const tick = async () => {
+    if (tickInFlight) return;
+    tickInFlight = true;
     try {
       const monitors = await readMonitors();
       const now = Date.now();
@@ -1166,6 +1169,8 @@ export function startUptimeMonitor(): void {
       }
     } catch {
       // ignore transient scheduler cycle errors
+    } finally {
+      tickInFlight = false;
     }
   };
 

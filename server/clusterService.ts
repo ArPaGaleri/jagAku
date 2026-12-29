@@ -1208,41 +1208,46 @@ function recordNodeSample(
   toolsSnapshot?: ServerToolsSnapshot,
   listeningPorts?: ListeningPortInfo[]
 ): void {
-  const prev = runtimeStates.get(nodeId) ?? {
-    metrics: null,
-    history: [],
-    lastSeenAt: null,
-    lastError: null,
-  };
-  const nextHistory = [
-    ...prev.history,
-    {
-      timestamp: metrics.timestamp,
-      cpuPercent: metrics.cpu.usagePercent,
-      memoryPercent: metrics.memory.usagePercent,
-      swapPercent: metrics.memory.swapPercent ?? 0,
-      diskReadKbps: metrics.storage.readRateKbps ?? 0,
-      diskWriteKbps: metrics.storage.writeRateKbps ?? 0,
-      rxKbps: metrics.network.rxRateKbps,
-      txKbps: metrics.network.txRateKbps,
-      tempC: metrics.maxTempC ?? null,
-      load1m: metrics.cpu.loadAvg[0] ?? 0,
-      pingMs: metrics.network.ping?.avgMs ?? null,
-      ...(metrics.network.ping
-        ? { packetLossPercent: metrics.network.ping.packetLossPercent }
-        : {}),
-    },
-  ].slice(-MAX_NODE_HISTORY);
-
-  runtimeStates.set(nodeId, {
-    metrics,
-    history: nextHistory,
-    lastSeenAt: Date.now(),
-    lastError: null,
-    toolsSnapshot: toolsSnapshot ?? prev.toolsSnapshot,
-    listeningPorts: listeningPorts ?? prev.listeningPorts,
-    listeningPortsCheckedAt: listeningPorts ? new Date().toISOString() : prev.listeningPortsCheckedAt,
+  let state = runtimeStates.get(nodeId);
+  if (!state) {
+    state = {
+      metrics: null,
+      history: [],
+      lastSeenAt: null,
+      lastError: null,
+    };
+    runtimeStates.set(nodeId, state);
+  }
+  state.history.push({
+    timestamp: metrics.timestamp,
+    cpuPercent: metrics.cpu.usagePercent,
+    memoryPercent: metrics.memory.usagePercent,
+    swapPercent: metrics.memory.swapPercent ?? 0,
+    diskReadKbps: metrics.storage.readRateKbps ?? 0,
+    diskWriteKbps: metrics.storage.writeRateKbps ?? 0,
+    rxKbps: metrics.network.rxRateKbps,
+    txKbps: metrics.network.txRateKbps,
+    tempC: metrics.maxTempC ?? null,
+    load1m: metrics.cpu.loadAvg[0] ?? 0,
+    pingMs: metrics.network.ping?.avgMs ?? null,
+    ...(metrics.network.ping
+      ? { packetLossPercent: metrics.network.ping.packetLossPercent }
+      : {}),
   });
+  if (state.history.length > MAX_NODE_HISTORY) {
+    state.history.splice(0, state.history.length - MAX_NODE_HISTORY);
+  }
+
+  state.metrics = metrics;
+  state.lastSeenAt = Date.now();
+  state.lastError = null;
+  if (toolsSnapshot !== undefined) {
+    state.toolsSnapshot = toolsSnapshot;
+  }
+  if (listeningPorts !== undefined) {
+    state.listeningPorts = listeningPorts;
+    state.listeningPortsCheckedAt = new Date().toISOString();
+  }
 
   void recordTrafficSample(nodeId, metrics.network.totalRxBytes, metrics.network.totalTxBytes, {
     timezone: cachedAlertTimezone,
@@ -1300,15 +1305,13 @@ export async function listClusterNodes(
   let localDockerDf: DockerDiskUsageInfo | undefined = undefined;
   let localServices: HostServiceMetric[] = [];
   let localServicesMode: 'systemd' | 'local' = 'local';
-  let localLoginEvents: any[] = [];
   let localPorts: ListeningPortInfo[] = [];
   let localPing = undefined;
   try {
-    const [dockerRes, dockerDfRes, serviceRes, loginRes, portsRes, pingRes] = await Promise.all([
+    const [dockerRes, dockerDfRes, serviceRes, portsRes, pingRes] = await Promise.all([
       listContainers(),
       readDockerDiskUsageCached().catch(() => undefined),
       listHostServices(),
-      pollLocalLoginEvents().catch(() => []),
       readLocalListeningPortsCached().catch(() => []),
       readLocalPingCached(config.localThresholds.pingTarget).catch(() => undefined),
     ]);
@@ -1316,7 +1319,6 @@ export async function listClusterNodes(
     localDockerDf = dockerDfRes;
     localServices = serviceRes.services;
     localServicesMode = serviceRes.mode;
-    localLoginEvents = loginRes;
     localPorts = portsRes;
     localPing = pingRes;
   } catch {
@@ -1358,7 +1360,6 @@ export async function listClusterNodes(
     ...(localDockerDf ? { dockerDiskUsage: localDockerDf } : {}),
     services: localServices,
     servicesMode: localServicesMode,
-    loginEvents: localLoginEvents,
     security: localSecurity,
   };
   const localHistory = getTelemetryHistory(range);
@@ -3431,8 +3432,17 @@ export function startClusterMonitor(): void {
     })();
   }, 3000).unref();
 
+  let tickInFlight = false;
+  let lastLoginPollAt = 0;
+  let lastActivityPollAt = 0;
+  const LOGIN_POLL_INTERVAL_MS = 10_000;
+  const ACTIVITY_POLL_INTERVAL_MS = 20_000;
+
   const tick = async () => {
+    if (tickInFlight) return;
+    tickInFlight = true;
     try {
+      const now = Date.now();
       const config = await readClusterConfig();
       const localNotifEnabled = config.localThresholds.notificationsEnabled !== false;
       const pullNodes = config.remoteNodes.filter((n) => n.mode === 'pull');
@@ -3441,9 +3451,14 @@ export function startClusterMonitor(): void {
       }
       await checkLocalScheduledShutdown(config.localName, config.localRegion, localNotifEnabled);
 
+      const shouldPollLogins = now - lastLoginPollAt >= LOGIN_POLL_INTERVAL_MS;
+      const shouldPollActivity = now - lastActivityPollAt >= ACTIVITY_POLL_INTERVAL_MS;
+      if (shouldPollLogins) lastLoginPollAt = now;
+      if (shouldPollActivity) lastActivityPollAt = now;
+
       const [localLogins, localActivities] = await Promise.all([
-        pollLocalLoginEvents().catch(() => []),
-        pollLocalActivityEvents().catch(() => []),
+        shouldPollLogins ? pollLocalLoginEvents().catch(() => []) : Promise.resolve([]),
+        shouldPollActivity ? pollLocalActivityEvents().catch(() => []) : Promise.resolve([]),
       ]);
 
       const localFailedSsh = drainLocalFailedSshEvents();
@@ -3510,6 +3525,8 @@ export function startClusterMonitor(): void {
       await evaluateClusterAlerts(nodes);
     } catch {
       // ignore transient monitor cycle error
+    } finally {
+      tickInFlight = false;
     }
   };
 

@@ -39,6 +39,27 @@ let lastFlushedAt = 0;
 let flushTimer: NodeJS.Timeout | null = null;
 let writeChain: Promise<unknown> = Promise.resolve();
 
+const dateKeyFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getDateKeyFormatter(tz: string): Intl.DateTimeFormat | null {
+  const cached = dateKeyFormatters.get(tz);
+  if (cached) return cached;
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    if (dateKeyFormatters.size < 32) {
+      dateKeyFormatters.set(tz, fmt);
+    }
+    return fmt;
+  } catch {
+    return null;
+  }
+}
+
 function getDateKeysInTimezone(timezone?: string, dateObj: Date = new Date()): {
   dateKey: string;
   monthKey: string;
@@ -46,14 +67,11 @@ function getDateKeysInTimezone(timezone?: string, dateObj: Date = new Date()): {
   prevMonthKey: string;
 } {
   const tz = timezone?.trim() || 'Asia/Jakarta';
+  const fmt = getDateKeyFormatter(tz);
   const formatDateKey = (d: Date): string => {
+    if (!fmt) return d.toISOString().slice(0, 10);
     try {
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: tz,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).formatToParts(d);
+      const parts = fmt.formatToParts(d);
       const y = parts.find((p) => p.type === 'year')?.value ?? String(d.getUTCFullYear());
       const m = parts.find((p) => p.type === 'month')?.value ?? String(d.getUTCMonth() + 1).padStart(2, '0');
       const day = parts.find((p) => p.type === 'day')?.value ?? String(d.getUTCDate()).padStart(2, '0');

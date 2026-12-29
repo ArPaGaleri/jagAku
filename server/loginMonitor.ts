@@ -49,6 +49,11 @@ let journalLastSinceEpoch = Math.floor(Date.now() / 1000);
 let journalCheckedInit = false;
 let activityJournalCursor: string | null = null;
 let activityJournalCheckedInit = false;
+let journalRetryAfter = 0;
+const JOURNAL_RETRY_BACKOFF_MS = 5 * 60_000;
+const DISCOVERY_CACHE_TTL_MS = 60_000;
+let cachedShellHistoryFiles: { fetchedAt: number; files: { user: string; filePath: string }[] } | null = null;
+let cachedWatchedConfigs: { fetchedAt: number; files: string[] } | null = null;
 const recentDedupe = new Map<string, number>();
 const recentUserDedupe = new Map<string, number>();
 const recentActivityDedupe = new Map<string, number>();
@@ -167,6 +172,7 @@ async function initJournalCursor(): Promise<void> {
 }
 
 async function pollJournalLogins(): Promise<ServerLoginEvent[]> {
+  if (Date.now() < journalRetryAfter) return [];
   if (!journalCheckedInit) {
     await initJournalCursor();
     return [];
@@ -245,7 +251,7 @@ async function pollJournalLogins(): Promise<ServerLoginEvent[]> {
       }
     }
   } catch {
-    // journalctl unavailable
+    journalRetryAfter = Date.now() + JOURNAL_RETRY_BACKOFF_MS;
   }
   return events;
 }
@@ -403,6 +409,10 @@ export async function pollLocalLoginEvents(): Promise<ServerLoginEvent[]> {
 }
 
 async function discoverShellHistoryFiles(): Promise<{ user: string; filePath: string }[]> {
+  const now = Date.now();
+  if (cachedShellHistoryFiles && now - cachedShellHistoryFiles.fetchedAt < DISCOVERY_CACHE_TTL_MS) {
+    return cachedShellHistoryFiles.files;
+  }
   const out: { user: string; filePath: string }[] = [];
   for (const name of ['.bash_history', '.zsh_history']) {
     const p = path.join('/root', name);
@@ -430,10 +440,15 @@ async function discoverShellHistoryFiles(): Promise<{ user: string; filePath: st
   } catch {
     // ignore
   }
+  cachedShellHistoryFiles = { fetchedAt: now, files: out };
   return out;
 }
 
 async function discoverWatchedConfigs(): Promise<string[]> {
+  const now = Date.now();
+  if (cachedWatchedConfigs && now - cachedWatchedConfigs.fetchedAt < DISCOVERY_CACHE_TTL_MS) {
+    return cachedWatchedConfigs.files;
+  }
   const files = new Set<string>();
   for (const f of WATCHED_CONFIG_FILES) {
     try {
@@ -454,7 +469,9 @@ async function discoverWatchedConfigs(): Promise<string[]> {
       // ignore
     }
   }
-  return Array.from(files);
+  const result = Array.from(files);
+  cachedWatchedConfigs = { fetchedAt: now, files: result };
+  return result;
 }
 
 async function readAppendedLines(

@@ -185,15 +185,23 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const timeZoneValidCache = new Map<string, boolean>();
 function isValidIanaTimeZone(tz: string): boolean {
   const clean = tz.trim();
   if (!clean) return false;
+  const cached = timeZoneValidCache.get(clean);
+  if (cached !== undefined) return cached;
+  let valid = false;
   try {
     new Intl.DateTimeFormat('id-ID', { timeZone: clean });
-    return true;
+    valid = true;
   } catch {
-    return false;
+    valid = false;
   }
+  if (timeZoneValidCache.size < 64) {
+    timeZoneValidCache.set(clean, valid);
+  }
+  return valid;
 }
 
 function normalizeTimeZone(raw: unknown, fallback = 'Asia/Jakarta'): string {
@@ -210,6 +218,7 @@ function maskToken(token: string): string {
 }
 
 async function readAlertConfig(): Promise<StoredAlertConfig> {
+  if (cachedConfig) return cachedConfig;
   try {
     const raw = await fs.readFile(ALERTS_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoredAlertConfig>;
