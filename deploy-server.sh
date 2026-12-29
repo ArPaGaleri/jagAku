@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Default configuration (override via environment variables if needed)
-PROJECT_NAME="${PROJECT_NAME:-jagaku-hub}"
+PROJECT_NAME="${PROJECT_NAME:-jagAku}"
 APP_DIR="${APP_DIR:-$(pwd)}"
 BRANCH="${BRANCH:-$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD)}"
 INSTALL_CMD="${INSTALL_CMD:-npm ci}"
