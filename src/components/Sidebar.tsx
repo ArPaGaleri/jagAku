@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard,
   Box,
+  Cpu,
   FolderOpen,
   Store,
   Activity,
@@ -13,6 +14,7 @@ import {
   HardDrive,
   X,
   LogOut,
+  ShieldCheck,
 } from 'lucide-react';
 import type { NavTab } from './TopBar';
 import { BrandLogo } from './BrandLogo';
@@ -25,8 +27,10 @@ import { formatBytes, formatDuration, getPrimaryLocalIp } from '../utils/format'
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  isConfigsActive?: boolean;
-  onOpenConfigs?: () => void;
+  isNginxActive?: boolean;
+  onOpenNginx?: () => void;
+  isPm2Active?: boolean;
+  onOpenPm2?: () => void;
   isClusterDockerActive?: boolean;
   onOpenClusterDocker?: () => void;
   clusterRunningContainers?: number;
@@ -47,14 +51,17 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   authUsername: string;
+  onOpenSecurity2FA?: () => void;
   onLogout: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
-  isConfigsActive = false,
-  onOpenConfigs,
+  isNginxActive = false,
+  onOpenNginx,
+  isPm2Active = false,
+  onOpenPm2,
   isClusterDockerActive = false,
   onOpenClusterDocker,
   clusterRunningContainers = 0,
@@ -75,6 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
   authUsername,
+  onOpenSecurity2FA,
   onLogout,
 }) => {
   const { pick } = useI18n();
@@ -120,7 +128,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 activeTab === item.id &&
                 !(
                   item.id === 'monitor' &&
-                  (isConfigsActive || isClusterDockerActive || isUptimeActive || isTerminalActive)
+                  (isNginxActive ||
+                    isPm2Active ||
+                    isClusterDockerActive ||
+                    isUptimeActive ||
+                    isTerminalActive)
                 );
               return (
                 <button
@@ -239,29 +251,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </button>
             )}
-            {onOpenConfigs && (
+            {onOpenNginx && (
               <button
                 type="button"
                 onClick={() => {
-                  onOpenConfigs();
+                  onOpenNginx();
                   onCloseMobile();
                 }}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-                  isConfigsActive
+                  isNginxActive
                     ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
                     : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
                 }`}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <FileCode2 className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{pick('Config & Log', 'Configs & Logs')}</span>
+                  <span className="truncate">Nginx Server</span>
                 </span>
                 <span
                   className={`text-[10px] font-mono ${
-                    isConfigsActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
+                    isNginxActive ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
                   }`}
                 >
-                  Nginx/PM2/Docker
+                  Config/Log
+                </span>
+              </button>
+            )}
+            {onOpenPm2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenPm2();
+                  onCloseMobile();
+                }}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+                  isPm2Active
+                    ? 'bg-[#F5C518] text-zinc-950 border-2 border-zinc-950 shadow-[2px_2px_0px_#18181b]'
+                    : 'text-zinc-600 dark:text-zinc-400 border-2 border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-950 dark:hover:text-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Cpu className="w-4 h-4 shrink-0" />
+                  <span className="truncate">PM2 Service</span>
+                </span>
+                <span
+                  className={`text-[10px] font-mono ${
+                    isPm2Active ? 'text-zinc-900' : 'text-zinc-400 dark:text-zinc-500'
+                  }`}
+                >
+                  Process
                 </span>
               </button>
             )}
@@ -376,15 +414,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onLogout}
-            title={pick('Keluar sesi', 'Sign out')}
-            aria-label={pick('Keluar sesi', 'Sign out')}
-            className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            {onOpenSecurity2FA && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  onOpenSecurity2FA();
+                }}
+                title={pick('Keamanan & 2FA (TOTP)', 'Security & 2FA (TOTP)')}
+                aria-label={pick('Keamanan & 2FA (TOTP)', 'Security & 2FA (TOTP)')}
+                className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-[#F5C518]/20 hover:text-zinc-950 dark:hover:text-[#F5C518] transition-colors shrink-0"
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onLogout}
+              title={pick('Keluar sesi', 'Sign out')}
+              aria-label={pick('Keluar sesi', 'Sign out')}
+              className="p-2 rounded-lg text-zinc-600 dark:text-zinc-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
     </div>

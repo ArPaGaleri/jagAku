@@ -6,17 +6,21 @@ import {
   Battery,
   Bell,
   BellOff,
+  Ban,
   Box,
+  CalendarClock,
   Check,
   Clock,
   Cog,
   Copy,
+  Cpu,
   FileCode2,
   Globe,
   HardDrive,
   KeyRound,
   LayoutGrid,
   Network,
+  PauseCircle,
   Play,
   Plus,
   RefreshCw,
@@ -26,6 +30,7 @@ import {
   Server,
   Settings2,
   Shield,
+  ShieldCheck,
   Smartphone,
   Square,
   Table2,
@@ -41,6 +46,7 @@ import { useI18n } from '../i18n';
 import type {
   AlertEvent,
   AuditLogItem,
+  FirewallStatusSnapshot,
   NodeThresholds,
   ProcessItem,
   PwaPushStatusDTO,
@@ -62,6 +68,7 @@ import {
 } from '../utils/pwaPush';
 import { TelemetryAreaChart } from './Charts';
 import { ClusterDockerView } from './ClusterDockerView';
+import { SecurityControlsPanel } from './SecurityControlsPanel';
 import { ServerConfigView } from './ServerConfigView';
 import { TerminalView } from './TerminalView';
 import { UptimeView } from './UptimeView';
@@ -89,7 +96,8 @@ export type MonitorSubTab =
   | 'telemetry'
   | 'terminal'
   | 'uptime'
-  | 'configs'
+  | 'nginx'
+  | 'pm2'
   | 'alerts';
 type HubViewMode = 'table' | 'grid';
 type SortKey = 'name' | 'cpu' | 'memory' | 'disk' | 'network' | 'load' | 'status';
@@ -2396,6 +2404,10 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   const { pick } = useI18n();
   const [subTab, setSubTab] = useState<MonitorSubTab>(initialSubTab);
   const [selectedNodeId, setSelectedNodeId] = useState<string>('local-node');
+  const [dockerNodeFilter, setDockerNodeFilter] = useState<string>('all');
+  const [selectedDockerContainerName, setSelectedDockerContainerName] = useState<string>('');
+  const composeSectionRef = useRef<HTMLDivElement | null>(null);
+  const dockerLogsSectionRef = useRef<HTMLDivElement | null>(null);
 
   const selectSubTab = (next: MonitorSubTab) => {
     setSubTab(next);
@@ -2611,6 +2623,207 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
     text: string;
   } | null>(null);
 
+  // Firewall (UFW) & Fail2ban state (local node only)
+  const [fwStatus, setFwStatus] = useState<FirewallStatusSnapshot | null>(null);
+  const [fwLoading, setFwLoading] = useState(false);
+  const [fwBusyKey, setFwBusyKey] = useState<string | null>(null);
+  const [fwFeedback, setFwFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const fetchFirewallStatus = useCallback(async () => {
+    setFwLoading(true);
+    try {
+      const res = await authFetch('/api/security/firewall');
+      if (res.ok) {
+        const data = (await res.json()) as FirewallStatusSnapshot;
+        setFwStatus(data);
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      setFwLoading(false);
+    }
+  }, [authFetch]);
+
+  const handleBlockIp = useCallback(
+    async (ip: string, method: 'auto' | 'ufw' | 'fail2ban' = 'auto', jail?: string) => {
+      setFwBusyKey(`block:${ip}`);
+      setFwFeedback(null);
+      try {
+        const res = await authFetch('/api/security/firewall/block', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip, method, jail }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          message?: string;
+          error?: string;
+          status?: FirewallStatusSnapshot;
+        };
+        if (!res.ok) {
+          setFwFeedback({ type: 'err', text: data.error || 'Gagal memblokir IP.' });
+          return;
+        }
+        if (data.status) setFwStatus(data.status);
+        else void fetchFirewallStatus();
+        setFwFeedback({
+          type: 'ok',
+          text: data.message || `IP ${ip} berhasil diblokir.`,
+        });
+      } catch (err) {
+        setFwFeedback({ type: 'err', text: (err as Error).message });
+      } finally {
+        setFwBusyKey(null);
+      }
+    },
+    [authFetch, fetchFirewallStatus]
+  );
+
+  const handleUnblockIp = useCallback(
+    async (opts: { ip: string; method: 'ufw' | 'fail2ban'; jail?: string; ruleNum?: number }) => {
+      setFwBusyKey(`unblock:${opts.method}:${opts.ruleNum ?? opts.ip}`);
+      setFwFeedback(null);
+      try {
+        const res = await authFetch('/api/security/firewall/unblock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(opts),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          message?: string;
+          error?: string;
+          status?: FirewallStatusSnapshot;
+        };
+        if (!res.ok) {
+          setFwFeedback({ type: 'err', text: data.error || 'Gagal membuka blokir IP.' });
+          return;
+        }
+        if (data.status) setFwStatus(data.status);
+        else void fetchFirewallStatus();
+        setFwFeedback({
+          type: 'ok',
+          text: data.message || `Blokir IP ${opts.ip} berhasil dibuka.`,
+        });
+      } catch (err) {
+        setFwFeedback({ type: 'err', text: (err as Error).message });
+      } finally {
+        setFwBusyKey(null);
+      }
+    },
+    [authFetch, fetchFirewallStatus]
+  );
+
+  // Maintenance Mode & Telegram Digest state
+  const [maintReason, setMaintReason] = useState('');
+  const [maintBusy, setMaintBusy] = useState(false);
+  const [maintFeedback, setMaintFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const digestDirtyRef = useRef(false);
+  const [digestEnabled, setDigestEnabled] = useState(false);
+  const [digestFreq, setDigestFreq] = useState<'daily' | 'weekly'>('daily');
+  const [digestTime, setDigestTime] = useState('08:00');
+  const [digestDay, setDigestDay] = useState(1);
+  const [digestBusy, setDigestBusy] = useState(false);
+  const [digestSending, setDigestSending] = useState(false);
+  const [digestFeedback, setDigestFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const handleSetMaintenance = async (durationMinutes: number) => {
+    setMaintBusy(true);
+    setMaintFeedback(null);
+    try {
+      const res = await authFetch('/api/alerts/maintenance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          durationMinutes,
+          reason: durationMinutes > 0 ? maintReason.trim() || undefined : undefined,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setMaintFeedback({ type: 'err', text: data.error || 'Gagal mengubah Mode Maintenance.' });
+        return;
+      }
+      if (durationMinutes <= 0) {
+        setMaintReason('');
+        setMaintFeedback({
+          type: 'ok',
+          text: 'Mode Maintenance dimatikan. Notifikasi kembali aktif.',
+        });
+      } else {
+        setMaintFeedback({
+          type: 'ok',
+          text: `Notifikasi dibisukan selama ${
+            durationMinutes >= 60 ? `${durationMinutes / 60} jam` : `${durationMinutes} menit`
+          }.`,
+        });
+      }
+      await onRefreshCluster();
+    } catch (err) {
+      setMaintFeedback({ type: 'err', text: (err as Error).message });
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleSaveDigest = async () => {
+    setDigestBusy(true);
+    setDigestFeedback(null);
+    try {
+      const res = await authFetch('/api/alerts/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          digest: {
+            enabled: digestEnabled,
+            frequency: digestFreq,
+            timeHHMM: digestTime,
+            dayOfWeek: digestDay,
+          },
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setDigestFeedback({ type: 'err', text: data.error || 'Gagal menyimpan jadwal digest.' });
+        return;
+      }
+      digestDirtyRef.current = false;
+      setDigestFeedback({ type: 'ok', text: 'Jadwal laporan ringkas Telegram tersimpan.' });
+      await onRefreshCluster();
+    } catch (err) {
+      setDigestFeedback({ type: 'err', text: (err as Error).message });
+    } finally {
+      setDigestBusy(false);
+    }
+  };
+
+  const handleSendDigestNow = async () => {
+    setDigestSending(true);
+    setDigestFeedback(null);
+    try {
+      const res = await authFetch('/api/alerts/digest/send', { method: 'POST' });
+      const data = (await res.json()) as { error?: string; event?: AlertEvent };
+      if (!res.ok) {
+        setDigestFeedback({ type: 'err', text: data.error || 'Gagal mengirim digest sekarang.' });
+        return;
+      }
+      setDigestFeedback({
+        type: data.event?.telegramSent ? 'ok' : 'err',
+        text: data.event?.telegramStatus || 'Digest Telegram diproses.',
+      });
+      await onRefreshCluster();
+    } catch (err) {
+      setDigestFeedback({ type: 'err', text: (err as Error).message });
+    } finally {
+      setDigestSending(false);
+    }
+  };
+
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
@@ -2650,6 +2863,14 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
       setTgRecovery(alertConfig.globalThresholds.recoveryAlert);
       setTgPower(alertConfig.globalThresholds.powerAlert ?? true);
       setTgLogin(alertConfig.globalThresholds.loginAlert ?? true);
+    }
+    if (alertConfig?.digest && !digestDirtyRef.current) {
+      setDigestEnabled(alertConfig.digest.enabled);
+      setDigestFreq(alertConfig.digest.frequency);
+      setDigestTime(alertConfig.digest.timeHHMM || '08:00');
+      setDigestDay(
+        typeof alertConfig.digest.dayOfWeek === 'number' ? alertConfig.digest.dayOfWeek : 1
+      );
     }
   }, [alertConfig]);
 
@@ -2723,6 +2944,12 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
 
   const selectedNode: ServerNodeSummary | undefined =
     clusterNodes.find((n) => n.id === selectedNodeId) ?? clusterNodes[0];
+
+  useEffect(() => {
+    if (subTab === 'telemetry' && selectedNode?.isLocal) {
+      void fetchFirewallStatus();
+    }
+  }, [subTab, selectedNode?.isLocal, fetchFirewallStatus]);
 
   const activeMetrics = selectedNode?.isLocal
     ? selectedNode.metrics ?? metrics
@@ -3423,6 +3650,34 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
           </p>
         </div>
 
+        {alertConfig?.maintenance?.active && alertConfig.maintenance.until && (
+          <div className="px-4 py-3 rounded-xl bg-amber-100/90 dark:bg-amber-950/50 border-2 border-amber-500/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <PauseCircle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-extrabold text-amber-950 dark:text-amber-100">
+                  {pick('Mode Maintenance Aktif — Notifikasi Dibisukan', 'Maintenance Mode Active — Alerts Muted')}
+                </p>
+                <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 truncate">
+                  {pick('Hingga', 'Until')}{' '}
+                  <span className="font-mono font-bold">
+                    {formatDateTimeInTz(alertConfig.maintenance.until, tgTimezone)}
+                  </span>
+                  {alertConfig.maintenance.reason ? ` · ${alertConfig.maintenance.reason}` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={maintBusy}
+              onClick={() => void handleSetMaintenance(0)}
+              className="px-3 py-1.5 rounded-lg bg-zinc-950 text-[#F5C518] font-bold hover:bg-zinc-800 disabled:opacity-60 shrink-0"
+            >
+              {pick('Matikan', 'Resume Alerts')}
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="w-full sm:w-auto overflow-x-auto max-w-full pb-1 scrollbar-none">
             <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-[#18191e] border-2 border-zinc-900 dark:border-zinc-700 rounded-xl shadow-[2px_2px_0px_#18181b]">
@@ -3439,6 +3694,18 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 <span>
                   {pick('Semua Server', 'All Servers')} ({clusterNodes.length})
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectSubTab('telemetry')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                  subTab === 'telemetry'
+                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>{pick('Detail Sistem', 'System Details')}</span>
               </button>
               <button
                 type="button"
@@ -3462,15 +3729,27 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => selectSubTab('telemetry')}
+                onClick={() => selectSubTab('nginx')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'telemetry'
+                  subTab === 'nginx'
                     ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
                     : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
                 }`}
               >
-                <Activity className="w-3.5 h-3.5" />
-                <span>{pick('Detail Sistem', 'System Details')}</span>
+                <FileCode2 className="w-3.5 h-3.5" />
+                <span>{pick('Nginx Server', 'Nginx Server')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectSubTab('pm2')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                  subTab === 'pm2'
+                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                <span>{pick('PM2 Service', 'PM2 Service')}</span>
               </button>
               <button
                 type="button"
@@ -3483,42 +3762,6 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               >
                 <Terminal className="w-3.5 h-3.5" />
                 <span>Terminal</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('uptime')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'uptime'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>Domain &amp; SSL ({uptimeMonitors.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('configs')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'configs'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <FileCode2 className="w-3.5 h-3.5" />
-                <span>Nginx, PM2 &amp; Docker</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('alerts')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'alerts'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <Bell className="w-3.5 h-3.5" />
-                <span>{pick('Notifikasi Telegram', 'Telegram Alerts')}</span>
               </button>
             </div>
           </div>
@@ -6374,15 +6617,49 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                                   {item.lastSeenAt ? ` · ${formatTimeInTz(item.lastSeenAt, tgTimezone)}` : ''}
                                 </div>
                               </div>
-                              <span
-                                className={`font-mono text-[11px] font-extrabold px-2 py-0.5 rounded border shrink-0 ${
-                                  isHot
-                                    ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-400/60'
-                                    : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-400/60'
-                                }`}
-                              >
-                                {item.count}x {item.recentCount ? `(${item.recentCount}/15m)` : ''}
-                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span
+                                  className={`font-mono text-[11px] font-extrabold px-2 py-0.5 rounded border shrink-0 ${
+                                    isHot
+                                      ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-400/60'
+                                      : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-400/60'
+                                  }`}
+                                >
+                                  {item.count}x {item.recentCount ? `(${item.recentCount}/15m)` : ''}
+                                </span>
+                                {selectedNode?.isLocal && (() => {
+                                  const alreadyBlocked = Boolean(
+                                    fwStatus?.blockedIps?.includes(item.ip)
+                                  );
+                                  const isBlocking = fwBusyKey === `block:${item.ip}`;
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={alreadyBlocked || isBlocking}
+                                      onClick={() => void handleBlockIp(item.ip, 'auto')}
+                                      title={
+                                        alreadyBlocked
+                                          ? 'IP sudah masuk daftar blokir'
+                                          : 'Blokir IP ini via UFW / Fail2ban'
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                                        alreadyBlocked
+                                          ? 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500 border-zinc-300 dark:border-zinc-700 cursor-default'
+                                          : 'bg-red-600 text-white border-red-700 hover:bg-red-700 disabled:opacity-60'
+                                      }`}
+                                    >
+                                      <Ban className="w-3 h-3" />
+                                      <span>
+                                        {alreadyBlocked
+                                          ? 'Diblokir'
+                                          : isBlocking
+                                          ? '...'
+                                          : 'Blokir'}
+                                      </span>
+                                    </button>
+                                  );
+                                })()}
+                              </div>
                             </div>
                           );
                         })}
@@ -6475,6 +6752,18 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
             );
           })()}
 
+          <SecurityControlsPanel
+            isLocalNode={Boolean(selectedNode?.isLocal)}
+            status={fwStatus}
+            loading={fwLoading}
+            busyKey={fwBusyKey}
+            feedback={fwFeedback}
+            onClearFeedback={() => setFwFeedback(null)}
+            onRefresh={() => void fetchFirewallStatus()}
+            onBlockIp={handleBlockIp}
+            onUnblockIp={handleUnblockIp}
+          />
+
           {(selectedNode?.isLocal || (activeMetrics?.processes?.length ?? 0) > 0) && (() => {
             const displayProcs = selectedNode?.isLocal
               ? processes
@@ -6551,21 +6840,80 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
         />
       )}
 
-      {/* SUB-TAB: DOCKER MULTI-SERVER */}
+      {/* SUB-TAB: DOCKER MULTI-SERVER (MERGED WITH COMPOSE & LOGS PER SELECTED SERVER) */}
       {subTab === 'docker' && (
-        <ClusterDockerView
-          clusterNodes={clusterNodes}
-          onRefreshCluster={onRefreshCluster}
-          onOpenNodeDetail={(nodeId) => {
-            setSelectedNodeId(nodeId);
-            selectSubTab('telemetry');
-          }}
-          onOpenNodeConfigs={(nodeId) => {
-            setSelectedNodeId(nodeId);
-            selectSubTab('configs');
-          }}
-          authFetch={authFetch}
-        />
+        <div className="space-y-8">
+          <ClusterDockerView
+            clusterNodes={clusterNodes}
+            nodeFilter={dockerNodeFilter}
+            onNodeFilterChange={(nextId) => {
+              setDockerNodeFilter(nextId);
+              if (nextId !== 'all') {
+                setSelectedNodeId(nextId);
+              }
+            }}
+            onRefreshCluster={onRefreshCluster}
+            onOpenNodeDetail={(nodeId) => {
+              setSelectedNodeId(nodeId);
+              selectSubTab('telemetry');
+            }}
+            onOpenNodeConfigs={(nodeId) => {
+              setDockerNodeFilter(nodeId);
+              setSelectedNodeId(nodeId);
+              setTimeout(() => {
+                composeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 80);
+            }}
+            onViewContainerLog={(nodeId, containerName) => {
+              setDockerNodeFilter(nodeId);
+              setSelectedNodeId(nodeId);
+              setSelectedDockerContainerName(containerName);
+              setTimeout(() => {
+                dockerLogsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 100);
+            }}
+            authFetch={authFetch}
+          />
+
+          {dockerNodeFilter !== 'all' && (
+            <div className="space-y-4 pt-2 border-t-2 border-zinc-200 dark:border-zinc-800">
+              <div>
+                <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50 flex items-center gap-2">
+                  <FileCode2 className="w-5 h-5" />
+                  <span>
+                    {pick('Docker Compose & Log Container', 'Docker Compose & Container Logs')} —{' '}
+                    {clusterNodes.find((n) => n.id === dockerNodeFilter)?.name ?? dockerNodeFilter}
+                  </span>
+                </h2>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
+                  {pick(
+                    'Kelola lokasi file docker-compose.yml, jalankan stack, edit konfigurasi, dan pantau log container pada server terpilih.',
+                    'Manage docker-compose.yml paths, run stacks, edit configs, and inspect container logs for the selected server.'
+                  )}
+                </p>
+              </div>
+
+              <ServerConfigView
+                clusterNodes={clusterNodes}
+                selectedNodeId={dockerNodeFilter}
+                onSelectNodeId={(nodeId) => {
+                  setDockerNodeFilter(nodeId);
+                  setSelectedNodeId(nodeId);
+                }}
+                onRefreshCluster={onRefreshCluster}
+                authFetch={authFetch}
+                activeTool="docker"
+                hideToolTabs
+                hideServerBar
+                hideDockerContainerTable
+                selectedDockerContainerName={selectedDockerContainerName}
+                onSelectDockerContainerName={setSelectedDockerContainerName}
+                composeSectionRef={composeSectionRef}
+                dockerLogsSectionRef={dockerLogsSectionRef}
+              />
+            </div>
+          )}
+        </div>
       )}
 
       {/* SUB-TAB: MONITORING DOMAIN & SSL (UPTIME KUMA-STYLE) */}
@@ -6579,14 +6927,29 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
         />
       )}
 
-      {/* SUB-TAB 3: KELOLA CONFIG SERVER (NGINX & PM2) + LOG AKSES & ERROR */}
-      {subTab === 'configs' && (
+      {/* SUB-TAB: NGINX CONFIG & LOGS */}
+      {subTab === 'nginx' && (
         <ServerConfigView
           clusterNodes={clusterNodes}
           selectedNodeId={selectedNodeId}
           onSelectNodeId={setSelectedNodeId}
           onRefreshCluster={onRefreshCluster}
           authFetch={authFetch}
+          activeTool="nginx"
+          hideToolTabs
+        />
+      )}
+
+      {/* SUB-TAB: PM2 PROCESS MANAGER & LOGS */}
+      {subTab === 'pm2' && (
+        <ServerConfigView
+          clusterNodes={clusterNodes}
+          selectedNodeId={selectedNodeId}
+          onSelectNodeId={setSelectedNodeId}
+          onRefreshCluster={onRefreshCluster}
+          authFetch={authFetch}
+          activeTool="pm2"
+          hideToolTabs
         />
       )}
 
@@ -6816,6 +7179,227 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 Pada iPhone/iPad, ketuk <b>Share → Add to Home Screen</b> di Safari (iOS 16.4+) lalu
                 buka dari layar utama.
               </p>
+            </div>
+
+            {/* CARD 1B: MODE MAINTENANCE (MUTE NOTIFIKASI SEMENTARA) */}
+            <div className="neo-card rounded-2xl p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-400/50">
+                    <PauseCircle className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
+                      Mode Maintenance
+                    </h2>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Bisukan alert otomatis sementara saat update/restart server rumah
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide border shrink-0 ${
+                    alertConfig?.maintenance?.active
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-400/60'
+                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                  }`}
+                >
+                  {alertConfig?.maintenance?.active ? 'Aktif' : 'Nonaktif'}
+                </span>
+              </div>
+
+              {alertConfig?.maintenance?.active && alertConfig.maintenance.until ? (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-2 text-xs">
+                  <p className="font-bold text-amber-950 dark:text-amber-100">
+                    Notifikasi dibisukan hingga{' '}
+                    <span className="font-mono">
+                      {formatDateTimeInTz(alertConfig.maintenance.until, tgTimezone)}
+                    </span>
+                  </p>
+                  {alertConfig.maintenance.reason && (
+                    <p className="text-amber-900/90 dark:text-amber-200/90">
+                      Alasan: {alertConfig.maintenance.reason}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={maintBusy}
+                    onClick={() => void handleSetMaintenance(0)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 text-[#F5C518] font-bold hover:bg-zinc-800 disabled:opacity-60"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Matikan Sekarang</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  <input
+                    type="text"
+                    value={maintReason}
+                    onChange={(e) => setMaintReason(e.target.value)}
+                    maxLength={120}
+                    placeholder="Catatan singkat (opsional, mis: Upgrade Docker / Proxmox)"
+                    className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 text-xs text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { label: '30 mnt', mins: 30 },
+                      { label: '1 jam', mins: 60 },
+                      { label: '2 jam', mins: 120 },
+                      { label: '6 jam', mins: 360 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.mins}
+                        type="button"
+                        disabled={maintBusy}
+                        onClick={() => void handleSetMaintenance(opt.mins)}
+                        className="neo-btn-secondary px-3 py-1.5 rounded-lg text-xs font-bold disabled:opacity-60"
+                      >
+                        Bisukan {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {maintFeedback && (
+                <p
+                  className={`text-[11px] font-semibold ${
+                    maintFeedback.type === 'ok'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {maintFeedback.text}
+                </p>
+              )}
+            </div>
+
+            {/* CARD 1C: LAPORAN RINGKAS TELEGRAM (DIGEST) */}
+            <div className="neo-card rounded-2xl p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="p-2.5 rounded-xl bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border border-sky-400/50">
+                    <CalendarClock className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
+                      Laporan Ringkas Telegram (Digest)
+                    </h2>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Kirim rekap berkala kondisi semua node, CPU/RAM/Disk &amp; uptime domain
+                    </p>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={digestEnabled}
+                    onChange={(e) => {
+                      digestDirtyRef.current = true;
+                      setDigestEnabled(e.target.checked);
+                    }}
+                    className="sr-only peer"
+                  />
+                  <span className="w-9 h-5 bg-zinc-300 dark:bg-zinc-700 rounded-full peer peer-checked:bg-[#F5C518] relative transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:border after:border-zinc-900 after:rounded-full after:w-4 after:h-4 after:transition-all peer-checked:after:translate-x-4" />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <label className="space-y-1">
+                  <span className="font-bold text-zinc-700 dark:text-zinc-300">Frekuensi</span>
+                  <select
+                    value={digestFreq}
+                    onChange={(e) => {
+                      digestDirtyRef.current = true;
+                      setDigestFreq(e.target.value === 'weekly' ? 'weekly' : 'daily');
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="daily">Harian</option>
+                    <option value="weekly">Mingguan</option>
+                  </select>
+                </label>
+
+                {digestFreq === 'weekly' && (
+                  <label className="space-y-1">
+                    <span className="font-bold text-zinc-700 dark:text-zinc-300">Hari</span>
+                    <select
+                      value={digestDay}
+                      onChange={(e) => {
+                        digestDirtyRef.current = true;
+                        setDigestDay(Number(e.target.value));
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-950 dark:text-zinc-100"
+                    >
+                      <option value={0}>Minggu</option>
+                      <option value={1}>Senin</option>
+                      <option value={2}>Selasa</option>
+                      <option value={3}>Rabu</option>
+                      <option value={4}>Kamis</option>
+                      <option value={5}>Jumat</option>
+                      <option value={6}>Sabtu</option>
+                    </select>
+                  </label>
+                )}
+
+                <label className="space-y-1">
+                  <span className="font-bold text-zinc-700 dark:text-zinc-300">
+                    Jam ({tgTimezone.split('/').pop()?.replace(/_/g, ' ') || tgTimezone})
+                  </span>
+                  <input
+                    type="time"
+                    value={digestTime}
+                    onChange={(e) => {
+                      digestDirtyRef.current = true;
+                      setDigestTime(e.target.value);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 text-xs font-mono font-bold text-zinc-950 dark:text-zinc-100"
+                  />
+                </label>
+              </div>
+
+              {alertConfig?.digest?.lastSentAt && (
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Terakhir terkirim:{' '}
+                  <span className="font-mono font-semibold text-zinc-700 dark:text-zinc-300">
+                    {formatDateTimeInTz(alertConfig.digest.lastSentAt, tgTimezone)}
+                  </span>
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={digestBusy}
+                  onClick={() => void handleSaveDigest()}
+                  className="neo-btn-primary px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{digestBusy ? 'Menyimpan...' : 'Simpan Jadwal'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={digestSending}
+                  onClick={() => void handleSendDigestNow()}
+                  className="neo-btn-secondary px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{digestSending ? 'Mengirim...' : 'Kirim Digest Sekarang'}</span>
+                </button>
+              </div>
+
+              {digestFeedback && (
+                <p
+                  className={`text-[11px] font-semibold ${
+                    digestFeedback.type === 'ok'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {digestFeedback.text}
+                </p>
+              )}
             </div>
 
             {/* CARD 2: INTEGRASI BOT TELEGRAM & BATAS DEFAULT */}

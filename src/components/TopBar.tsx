@@ -18,7 +18,7 @@ import type { AlertEvent } from '../types/system';
 import { formatTimeInTz } from '../utils/time';
 
 export type NavTab = 'overview' | 'docker' | 'files' | 'appstore' | 'monitor';
-export type TopBarMonitorSubTab = 'cluster' | 'docker' | 'configs';
+export type TopBarMonitorSubTab = 'cluster' | 'uptime' | 'alerts' | 'docker' | 'nginx' | 'pm2';
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -74,52 +74,45 @@ export const TopBar: React.FC<TopBarProps> = ({
   const headerItems: HeaderMenuItem[] = [
     {
       id: 'overview',
-      labelId: 'Ikhtisar',
+      labelId: 'Overview',
       labelEn: 'Overview',
       isActive: (tab) => tab === 'overview',
       onClick: () => onSelectTab('overview'),
     },
     {
-      id: 'cluster-docker',
-      labelId: 'Docker Server',
-      labelEn: 'Docker Servers',
-      isActive: (tab, sub) => tab === 'monitor' && sub === 'docker',
-      onClick: () => {
-        if (onSelectMonitorSubTab) {
-          onSelectMonitorSubTab('docker');
-        } else {
-          onSelectTab('monitor');
-        }
-      },
-    },
-    {
-      id: 'cluster-configs',
-      labelId: 'Config & Log',
-      labelEn: 'Configs & Logs',
-      isActive: (tab, sub) => tab === 'monitor' && sub === 'configs',
-      onClick: () => {
-        if (onSelectMonitorSubTab) {
-          onSelectMonitorSubTab('configs');
-        } else {
-          onSelectTab('monitor');
-        }
-      },
-    },
-    {
-      id: 'files',
-      labelId: 'Berkas',
-      labelEn: 'Files',
-      isActive: (tab) => tab === 'files',
-      onClick: () => onSelectTab('files'),
-    },
-    {
       id: 'monitor',
       labelId: 'Monitor',
       labelEn: 'Monitor',
-      isActive: (tab, sub) => tab === 'monitor' && sub !== 'docker' && sub !== 'configs',
+      isActive: (tab, sub) => tab === 'monitor' && sub !== 'uptime' && sub !== 'alerts',
       onClick: () => {
         if (onSelectMonitorSubTab) {
           onSelectMonitorSubTab('cluster');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'domain-ssl',
+      labelId: 'Domain & SSL',
+      labelEn: 'Domain & SSL',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'uptime',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('uptime');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'notification',
+      labelId: 'Notification',
+      labelEn: 'Notification',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'alerts',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('alerts');
         } else {
           onSelectTab('monitor');
         }
@@ -213,40 +206,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Languages className="w-3.5 h-3.5" />
           <span>{lang.toUpperCase()}</span>
         </button>
-
-        {onToggleSound && (
-          <button
-            type="button"
-            onClick={onToggleSound}
-            title={
-              soundEnabled
-                ? pick(
-                    'Suara notifikasi web aktif (klik untuk membisukan)',
-                    'Web alert sound enabled (click to mute)'
-                  )
-                : pick(
-                    'Suara notifikasi web dibisukan (klik untuk aktifkan)',
-                    'Web alert sound muted (click to unmute)'
-                  )
-            }
-            aria-label={
-              soundEnabled
-                ? pick('Bisukan suara alert web', 'Mute web alert sound')
-                : pick('Aktifkan suara alert web', 'Enable web alert sound')
-            }
-            className={`p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-              soundEnabled
-                ? 'neo-btn-secondary text-zinc-800 dark:text-zinc-200'
-                : 'border-2 border-zinc-300 dark:border-zinc-700 text-zinc-400 dark:text-zinc-500 bg-zinc-100/70 dark:bg-zinc-900/60'
-            }`}
-          >
-            {soundEnabled ? (
-              <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-zinc-400" />
-            )}
-          </button>
-        )}
 
         <div className="relative" ref={popoverRef}>
           <button

@@ -26,6 +26,9 @@ interface ClusterDockerViewProps {
   onRefreshCluster: () => Promise<void>;
   onOpenNodeDetail: (nodeId: string) => void;
   onOpenNodeConfigs: (nodeId: string) => void;
+  onViewContainerLog?: (nodeId: string, containerName: string) => void;
+  nodeFilter?: string;
+  onNodeFilterChange?: (nodeId: string) => void;
   authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
 
@@ -100,12 +103,20 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
   onRefreshCluster,
   onOpenNodeDetail,
   onOpenNodeConfigs,
+  onViewContainerLog,
+  nodeFilter: controlledNodeFilter,
+  onNodeFilterChange,
   authFetch,
 }) => {
   const { pick } = useI18n();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [nodeFilter, setNodeFilter] = useState<string>('all');
+  const [localNodeFilter, setLocalNodeFilter] = useState<string>('all');
+  const nodeFilter = controlledNodeFilter ?? localNodeFilter;
+  const setNodeFilter = (next: string) => {
+    setLocalNodeFilter(next);
+    onNodeFilterChange?.(next);
+  };
   const [viewMode, setViewMode] = useState<ViewMode>('grouped');
   const [refreshing, setRefreshing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -421,6 +432,16 @@ export const ClusterDockerView: React.FC<ClusterDockerViewProps> = ({
         </td>
         <td className="py-2.5 px-4 text-right whitespace-nowrap">
           <div className="inline-flex items-center gap-1">
+            {onViewContainerLog && (
+              <button
+                type="button"
+                onClick={() => onViewContainerLog(node.id, ct.name)}
+                className="neo-btn-secondary px-2 py-1 text-[11px] font-sans font-bold rounded-lg"
+                title={pick(`Lihat log ${ct.name}`, `View logs for ${ct.name}`)}
+              >
+                Log
+              </button>
+            )}
             {isRunning ? (
               <>
                 <button

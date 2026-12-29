@@ -24,7 +24,7 @@ interface StoredAdminCredential {
 interface SessionPayload {
   sub: string;
   jti: string;
-  scope?: 'session' | 'terminal';
+  scope?: 'session' | 'terminal' | 'totp_challenge';
   iat: number;
   exp: number;
 }
@@ -130,6 +130,23 @@ export function issueTerminalUnlockToken(
   return { token: `${encodedPayload}.${sig}`, expiresAt };
 }
 
+export function issueTotpChallengeToken(username: string): string {
+  const now = Date.now();
+  const payload: SessionPayload = {
+    sub: username,
+    jti: crypto.randomBytes(16).toString('hex'),
+    scope: 'totp_challenge',
+    iat: now,
+    exp: now + 5 * 60_000, // 5 minutes
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${sig}`;
+}
+
 function verifySignedPayload(token: string): SessionPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -175,6 +192,37 @@ export function verifyTerminalUnlockToken(
   if (!payload || payload.scope !== 'terminal') return null;
   if (expectedUsername && payload.sub !== expectedUsername) return null;
   return payload;
+}
+
+export function verifyTotpChallengeToken(token: string): SessionPayload | null {
+  const payload = verifySignedPayload(token);
+  if (!payload || payload.scope !== 'totp_challenge') return null;
+  return payload;
+}
+
+export function assertLoginRateLimit(clientIp: string): void {
+  const now = Date.now();
+  const record = loginAttempts.get(clientIp);
+  if (record && now < record.resetAt && record.count >= MAX_FAILED_ATTEMPTS) {
+    throw new Error('Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.');
+  }
+  if (record && now >= record.resetAt) {
+    loginAttempts.delete(clientIp);
+  }
+}
+
+export function recordLoginFailure(clientIp: string): void {
+  const now = Date.now();
+  const prev = loginAttempts.get(clientIp);
+  if (!prev || now >= prev.resetAt) {
+    loginAttempts.set(clientIp, { count: 1, resetAt: now + LOCK_WINDOW_MS });
+  } else {
+    loginAttempts.set(clientIp, { count: prev.count + 1, resetAt: prev.resetAt });
+  }
+}
+
+export function clearLoginFailures(clientIp: string): void {
+  loginAttempts.delete(clientIp);
 }
 
 export function revokeSessionToken(jti: string): void {

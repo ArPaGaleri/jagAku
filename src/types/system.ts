@@ -547,6 +547,22 @@ export interface GlobalAlertThresholds {
   consecutiveChecks: number;
 }
 
+export interface MaintenanceModeConfig {
+  active: boolean;
+  until: string | null;
+  reason?: string;
+  startedAt?: string;
+}
+
+export interface TelegramDigestConfig {
+  enabled: boolean;
+  frequency: 'daily' | 'weekly';
+  timeHHMM: string;
+  dayOfWeek: number; // 0 = Minggu ... 6 = Sabtu
+  lastSentKey?: string;
+  lastSentAt?: string;
+}
+
 export interface TelegramAlertConfigDTO {
   enabled: boolean;
   hasBotToken: boolean;
@@ -556,6 +572,8 @@ export interface TelegramAlertConfigDTO {
   messageThreadId?: string;
   timezone?: string;
   globalThresholds: GlobalAlertThresholds;
+  maintenance?: MaintenanceModeConfig;
+  digest?: TelegramDigestConfig;
 }
 
 export interface AlertEvent {
@@ -675,4 +693,44 @@ export interface AuditLogItem {
   user: string;
   sourceIp?: string;
   timestamp: string;
+}
+
+export interface TotpStatusDTO {
+  enabled: boolean;
+  enabledAt?: string;
+  remainingRecoveryCodes: number;
+  hasPendingSetup?: boolean;
+}
+
+export interface FirewallRuleInfo {
+  num: number;
+  to: string;
+  action: string;
+  from: string;
+  ipv6?: boolean;
+}
+
+export interface Fail2banJailInfo {
+  name: string;
+  currentlyFailed: number;
+  totalFailed: number;
+  currentlyBanned: number;
+  totalBanned: number;
+  bannedIps: string[];
+}
+
+export interface FirewallStatusSnapshot {
+  ufw: {
+    available: boolean;
+    active: boolean;
+    rules: FirewallRuleInfo[];
+    error?: string;
+  };
+  fail2ban: {
+    available: boolean;
+    jails: Fail2banJailInfo[];
+    error?: string;
+  };
+  blockedIps: string[];
+  checkedAt: string;
 }

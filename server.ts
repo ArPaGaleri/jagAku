@@ -15,16 +15,36 @@ import {
   updateTerminalSecurityConfig,
 } from './server/terminalService.ts';
 import {
+  assertLoginRateLimit,
   authenticateUser,
   claimInitialAdmin,
+  clearLoginFailures,
   getAuthStatus,
+  issueSessionToken,
   issueTerminalUnlockToken,
+  issueTotpChallengeToken,
+  recordLoginFailure,
   requireAuth,
   revokeRawToken,
   revokeSessionToken,
+  verifyTotpChallengeToken,
   verifyUserPassword,
   type AuthenticatedRequest,
 } from './server/authService.ts';
+import {
+  disableTotp,
+  enableTotpSetup,
+  getTotpStatus,
+  isTotpEnabled,
+  regenerateTotpRecoveryCodes,
+  startTotpSetup,
+  verifyTotpOrRecoveryCode,
+} from './server/totpService.ts';
+import {
+  blockIpAddress,
+  getLocalFirewallStatus,
+  unblockIpAddress,
+} from './server/firewallService.ts';
 import {
   collectSystemMetrics,
   getLatestMetrics,
@@ -80,9 +100,12 @@ import {
   dispatchServerLoginAlert,
   getAlertConfigDTO,
   getAlertHistory,
+  sendTelegramDigestNow,
   sendTestPwaNotification,
   sendTestTelegramNotification,
+  setMaintenanceMode,
   simulateNodeLimitAlert,
+  startTelegramDigestScheduler,
   updateAlertConfig,
 } from './server/alertService.ts';
 import {
@@ -190,6 +213,17 @@ app.post('/api/auth/login', async (req, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
     const result = await authenticateUser(clientIp, username, password);
+
+    if (await isTotpEnabled(result.username)) {
+      const challengeToken = issueTotpChallengeToken(result.username);
+      res.json({
+        requiresTotp: true,
+        challengeToken,
+        username: result.username,
+      });
+      return;
+    }
+
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 90) : '';
     const localNotifEnabled = await isNodeNotificationsEnabled('local-node');
     void dispatchServerLoginAlert({
@@ -213,6 +247,155 @@ app.post('/api/auth/login', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(401).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auth/verify-totp', async (req, res) => {
+  try {
+    const challengeToken =
+      typeof req.body?.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
+
+    assertLoginRateLimit(clientIp);
+    const challenge = verifyTotpChallengeToken(challengeToken);
+    if (!challenge) {
+      res.status(401).json({ error: 'Sesi verifikasi 2FA kedaluwarsa. Silakan login ulang.' });
+      return;
+    }
+
+    const verify = await verifyTotpOrRecoveryCode(challenge.sub, code);
+    if (!verify.valid) {
+      recordLoginFailure(clientIp);
+      res.status(401).json({ error: 'Kode 2FA atau kode pemulihan tidak valid.' });
+      return;
+    }
+
+    clearLoginFailures(clientIp);
+    const token = issueSessionToken(challenge.sub);
+    const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 90) : '';
+    const localNotifEnabled = await isNodeNotificationsEnabled('local-node');
+    void dispatchServerLoginAlert({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      username: challenge.sub,
+      sourceIp: clientIp,
+      method: verify.usedRecoveryCode ? 'Dashboard Login (2FA Recovery)' : 'Dashboard Login (2FA)',
+      detail: ua || undefined,
+      nodeNotificationsEnabled: localNotifEnabled,
+    });
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'auth',
+      action: verify.usedRecoveryCode ? 'login_2fa_recovery' : 'login_2fa',
+      description: `User "${challenge.sub}" berhasil login dengan verifikasi 2FA${
+        verify.usedRecoveryCode ? ` (kode pemulihan, sisa ${verify.remainingRecoveryCodes})` : ''
+      } dari IP ${clientIp}`,
+      user: challenge.sub,
+      sourceIp: clientIp,
+    });
+    res.json({
+      token,
+      username: challenge.sub,
+      usedRecoveryCode: verify.usedRecoveryCode,
+      remainingRecoveryCodes: verify.remainingRecoveryCodes,
+    });
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message });
+  }
+});
+
+// 2FA TOTP Management APIs (authenticated)
+app.get('/api/auth/totp/status', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const username = req.authUser?.username || 'admin';
+    const status = await getTotpStatus(username);
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auth/totp/setup', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const username = req.authUser?.username || 'admin';
+    const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
+    await verifyUserPassword(clientIp, username, password);
+    const data = await startTotpSetup(username);
+    res.json(data);
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auth/totp/enable', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const username = req.authUser?.username || 'admin';
+    const { recoveryCodes } = await enableTotpSetup(username, code);
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'auth',
+      action: 'totp_enable',
+      description: `User "${username}" mengaktifkan perlindungan 2FA (TOTP)`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ ok: true, recoveryCodes });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auth/totp/disable', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const username = req.authUser?.username || 'admin';
+    const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
+    await verifyUserPassword(clientIp, username, password);
+    await disableTotp(username, code);
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'auth',
+      action: 'totp_disable',
+      description: `User "${username}" menonaktifkan perlindungan 2FA (TOTP)`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auth/totp/regenerate-recovery', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const username = req.authUser?.username || 'admin';
+    const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
+    await verifyUserPassword(clientIp, username, password);
+    const { recoveryCodes } = await regenerateTotpRecoveryCodes(username, code);
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'auth',
+      action: 'totp_recovery_regen',
+      description: `User "${username}" membuat ulang kode pemulihan 2FA`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ ok: true, recoveryCodes });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
 });
 
@@ -569,6 +752,55 @@ app.use('/api/cluster', requireAuth);
 app.use('/api/alerts', requireAuth);
 app.use('/api/uptime', requireAuth);
 app.use('/api/terminal', requireAuth);
+app.use('/api/security', requireAuth);
+
+// Firewall (UFW) & Fail2ban IP Controls (local server)
+app.get('/api/security/firewall', async (_req, res) => {
+  try {
+    const status = await getLocalFirewallStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/security/firewall/block', async (req: AuthenticatedRequest, res) => {
+  try {
+    const methodRaw = typeof req.body?.method === 'string' ? req.body.method : 'auto';
+    const method: 'auto' | 'ufw' | 'fail2ban' =
+      methodRaw === 'ufw' || methodRaw === 'fail2ban' ? methodRaw : 'auto';
+    const jail = typeof req.body?.jail === 'string' ? req.body.jail : undefined;
+    const result = await blockIpAddress(req.body?.ip, {
+      method,
+      jail,
+      actor: getActor(req),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/security/firewall/unblock', async (req: AuthenticatedRequest, res) => {
+  try {
+    const methodRaw = typeof req.body?.method === 'string' ? req.body.method : 'ufw';
+    const method: 'ufw' | 'fail2ban' = methodRaw === 'fail2ban' ? 'fail2ban' : 'ufw';
+    const jail = typeof req.body?.jail === 'string' ? req.body.jail : undefined;
+    const ruleNum =
+      typeof req.body?.ruleNum === 'number' && Number.isInteger(req.body.ruleNum)
+        ? req.body.ruleNum
+        : undefined;
+    const result = await unblockIpAddress(req.body?.ip, {
+      method,
+      jail,
+      ruleNum,
+      actor: getActor(req),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
 
 // Terminal Extra Security APIs
 app.get('/api/terminal/security', async (_req, res) => {
@@ -1018,6 +1250,42 @@ app.delete('/api/alerts/history', async (_req, res) => {
   }
 });
 
+app.post('/api/alerts/maintenance', async (req: AuthenticatedRequest, res) => {
+  try {
+    const durationMinutes = Number(req.body?.durationMinutes ?? 0);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    const config = await setMaintenanceMode({ durationMinutes, reason });
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'config',
+      action: durationMinutes > 0 ? 'maintenance_start' : 'maintenance_end',
+      description:
+        durationMinutes > 0
+          ? `Mengaktifkan Mode Maintenance selama ${Math.round(durationMinutes)} menit${
+              reason ? ` (${reason.slice(0, 80)})` : ''
+            }`
+          : 'Menonaktifkan Mode Maintenance (notifikasi kembali aktif)',
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ config });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/alerts/digest/send', async (_req, res) => {
+  try {
+    const [nodes, monitors] = await Promise.all([listClusterNodes(), listUptimeMonitors()]);
+    const event = await sendTelegramDigestNow(nodes, monitors);
+    res.json({ event });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
 // PWA Web Push Notification APIs
 app.get('/api/alerts/push/status', async (_req, res) => {
   try {
@@ -1423,6 +1691,10 @@ async function bootstrap() {
   startTelemetrySampler(getDockerMode);
   startClusterMonitor();
   startUptimeMonitor();
+  startTelegramDigestScheduler(
+    () => listClusterNodes(),
+    () => listUptimeMonitors()
+  );
 
   const httpServer = http.createServer(app);
   attachTerminalWebSocketServer(httpServer);
