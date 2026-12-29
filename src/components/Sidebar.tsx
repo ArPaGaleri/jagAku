@@ -13,6 +13,7 @@ import {
   HardDrive,
   X,
   LogOut,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type { NavTab } from './TopBar';
@@ -40,6 +41,9 @@ interface SidebarProps {
   onOpenUptime?: () => void;
   uptimeUpCount?: number;
   uptimeTotalCount?: number;
+  isIncidentsActive?: boolean;
+  onOpenIncidents?: () => void;
+  openIncidentsCount?: number;
   metrics: SystemMetrics | null;
   runningContainers: number;
   totalContainers: number;
@@ -71,6 +75,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenUptime,
   uptimeUpCount = 0,
   uptimeTotalCount = 0,
+  isIncidentsActive = false,
+  onOpenIncidents,
+  openIncidentsCount = 0,
   metrics,
   runningContainers,
   totalContainers,
@@ -104,6 +111,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       isPm2Active ||
       isClusterDockerActive ||
       isUptimeActive ||
+      isIncidentsActive ||
       isTerminalActive
     );
   const isDockerMergedActive = isClusterDockerActive || activeTab === 'docker';
@@ -165,6 +173,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {onlineNodes}/{totalNodes}
               </span>
             </button>
+
+            {/* 2b. Threat Incidents Queue */}
+            {onOpenIncidents && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenIncidents();
+                  onCloseMobile();
+                }}
+                className={navBtnClass(isIncidentsActive)}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{pick('Threat Incidents', 'Threat Incidents')}</span>
+                </span>
+                <span
+                  className={`text-[11px] font-mono tabular-nums font-extrabold ${
+                    isIncidentsActive
+                      ? 'text-zinc-950'
+                      : openIncidentsCount > 0
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-zinc-400 dark:text-zinc-500'
+                  }`}
+                >
+                  {openIncidentsCount > 99 ? '99+' : openIncidentsCount}
+                </span>
+              </button>
+            )}
 
             {/* 3. Domain Monitor */}
             {onOpenUptime && (

@@ -18,7 +18,14 @@ import type { AlertEvent } from '../types/system';
 import { formatTimeInTz } from '../utils/time';
 
 export type NavTab = 'overview' | 'docker' | 'files' | 'appstore' | 'monitor';
-export type TopBarMonitorSubTab = 'cluster' | 'uptime' | 'alerts' | 'docker' | 'nginx' | 'pm2';
+export type TopBarMonitorSubTab =
+  | 'cluster'
+  | 'uptime'
+  | 'alerts'
+  | 'incidents'
+  | 'docker'
+  | 'nginx'
+  | 'pm2';
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -29,6 +36,7 @@ interface TopBarProps {
   onToggleMobileMenu: () => void;
   alertHistory?: AlertEvent[];
   unreadCount?: number;
+  openIncidentsCount?: number;
   onMarkAllRead?: () => void;
   onOpenAlertsPage?: () => void;
   onOpenAlertEvent?: (ev: AlertEvent) => void;
@@ -45,6 +53,7 @@ type HeaderMenuItem = {
   labelId: string;
   labelEn: string;
   isActive: (activeTab: NavTab, monitorSubTab?: string) => boolean;
+  badgeCount?: number;
   onClick: () => void;
 };
 
@@ -57,6 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleMobileMenu,
   alertHistory = [],
   unreadCount = 0,
+  openIncidentsCount = 0,
   onMarkAllRead,
   onOpenAlertsPage,
   onOpenAlertEvent,
@@ -83,10 +93,25 @@ export const TopBar: React.FC<TopBarProps> = ({
       id: 'monitor',
       labelId: 'Monitor',
       labelEn: 'Monitor',
-      isActive: (tab, sub) => tab === 'monitor' && sub !== 'uptime' && sub !== 'alerts',
+      isActive: (tab, sub) =>
+        tab === 'monitor' && sub !== 'uptime' && sub !== 'alerts' && sub !== 'incidents',
       onClick: () => {
         if (onSelectMonitorSubTab) {
           onSelectMonitorSubTab('cluster');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'incidents',
+      labelId: 'Incidents',
+      labelEn: 'Incidents',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'incidents',
+      badgeCount: openIncidentsCount,
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('incidents');
         } else {
           onSelectTab('monitor');
         }
@@ -172,13 +197,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+              className={`relative py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
                 active
                   ? 'border-[#F5C518] text-zinc-950 dark:text-zinc-50'
                   : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
               }`}
             >
               {pick(item.labelId, item.labelEn)}
+              {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                <span className="absolute -top-1 -right-4 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[9px] font-extrabold font-mono leading-4 text-center tabular-nums">
+                  {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                </span>
+              )}
             </button>
           );
         })}

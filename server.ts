@@ -109,6 +109,12 @@ import {
   updateAlertConfig,
 } from './server/alertService.ts';
 import {
+  acknowledgeAllOpenIncidents,
+  listIncidents,
+  recordIncident,
+  updateIncidentStatus,
+} from './server/incidentService.ts';
+import {
   getPwaPushStatus,
   registerPwaPushSubscription,
   setPwaPushEnabled,
@@ -146,6 +152,11 @@ import {
   writeTextFile,
 } from './server/fileService.ts';
 import { clearAuditLogs, readAuditLogs, recordServerActivity } from './server/auditService.ts';
+import {
+  buildAgentInstallerScript,
+  readAgentScript,
+  resolveRequestHubUrl,
+} from './server/agentInstaller.ts';
 
 function getActor(req: AuthenticatedRequest): { user?: string; sourceIp?: string } {
   const rawIp = req.ip || req.socket.remoteAddress || 'Panel Web';
@@ -248,6 +259,22 @@ app.post('/api/auth/login', async (req, res) => {
     });
     res.json(result);
   } catch (err) {
+    const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
+    const attemptedUser = typeof req.body?.username === 'string' ? req.body.username.trim().slice(0, 64) : 'unknown';
+    void recordIncident({
+      severity: 'high',
+      category: 'security',
+      title: `Failed Hub Login (${attemptedUser || 'unknown'})`,
+      detail: `Percobaan login dashboard gagal dari IP ${clientIp} (${(err as Error).message})`,
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      nodeRole: 'hub',
+      sourceTag: 'Hub Web Auth',
+      sourceIp: clientIp,
+      username: attemptedUser || 'unknown',
+      dedupeKey: `failed-login:${clientIp}:${attemptedUser}`,
+      dedupeMs: 10_000,
+    });
     res.status(401).json({ error: (err as Error).message });
   }
 });
@@ -269,6 +296,20 @@ app.post('/api/auth/verify-totp', async (req, res) => {
     const verify = await verifyTotpOrRecoveryCode(challenge.sub, code);
     if (!verify.valid) {
       recordLoginFailure(clientIp);
+      void recordIncident({
+        severity: 'high',
+        category: 'security',
+        title: `Failed 2FA Verification (${challenge.sub})`,
+        detail: `Kode 2FA / kode pemulihan tidak valid untuk akun "${challenge.sub}" dari IP ${clientIp}`,
+        nodeId: 'local-node',
+        nodeName: 'Panel Web jagAku',
+        nodeRole: 'hub',
+        sourceTag: 'Hub Web Auth (2FA)',
+        sourceIp: clientIp,
+        username: challenge.sub,
+        dedupeKey: `failed-2fa:${clientIp}:${challenge.sub}`,
+        dedupeMs: 10_000,
+      });
       res.status(401).json({ error: 'Kode 2FA atau kode pemulihan tidak valid.' });
       return;
     }
@@ -508,6 +549,26 @@ app.post('/api/cluster/ingest/terminal', async (req, res) => {
     res.json(reply);
   } catch (err) {
     res.status(401).json({ error: (err as Error).message });
+  }
+});
+
+// Public Push Agent Installer & Script endpoints (no secrets embedded)
+app.get('/api/agent/install', (req, res) => {
+  const defaultHubUrl = resolveRequestHubUrl(req.headers, req.protocol);
+  const installer = buildAgentInstallerScript(defaultHubUrl);
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(installer);
+});
+
+app.get('/api/agent/script', async (_req, res) => {
+  try {
+    const script = await readAgentScript();
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(script);
+  } catch (err) {
+    res.status(500).type('text/plain').send(`# Error loading jagaku-agent.sh: ${(err as Error).message}\n`);
   }
 });
 
@@ -755,6 +816,72 @@ app.use('/api/alerts', requireAuth);
 app.use('/api/uptime', requireAuth);
 app.use('/api/terminal', requireAuth);
 app.use('/api/security', requireAuth);
+app.use('/api/incidents', requireAuth);
+
+// Threat & Incident Queue APIs (manual-only status transitions; isolated from alert history clearing)
+app.get('/api/incidents', async (req, res) => {
+  try {
+    const severity = typeof req.query.severity === 'string' ? req.query.severity : 'all';
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const nodeId = typeof req.query.nodeId === 'string' ? req.query.nodeId : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+    const data = await listIncidents({ severity, status, nodeId, q, limit });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/incidents/ack-all-open', async (req: AuthenticatedRequest, res) => {
+  try {
+    const actor = getActor(req);
+    const actorName = actor.user || 'admin';
+    const result = await acknowledgeAllOpenIncidents(actorName);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'config',
+      action: 'incidents_ack_all',
+      description: `User "${actorName}" menandai ${result.updatedCount} insiden OPEN menjadi ACKNOWLEDGED`,
+      user: actorName,
+      sourceIp: actor.sourceIp,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/incidents/:id/status', async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const statusRaw = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    if (statusRaw !== 'open' && statusRaw !== 'acknowledged' && statusRaw !== 'resolved') {
+      res.status(400).json({ error: 'Status harus salah satu dari: open, acknowledged, resolved' });
+      return;
+    }
+    const actor = getActor(req);
+    const actorName = actor.user || 'admin';
+    const updated = await updateIncidentStatus(id, statusRaw, actorName);
+    if (!updated) {
+      res.status(404).json({ error: 'Insiden tidak ditemukan' });
+      return;
+    }
+    void recordServerActivity({
+      nodeId: updated.nodeId,
+      nodeName: updated.nodeName,
+      category: 'config',
+      action: `incident_${statusRaw}`,
+      description: `User "${actorName}" mengubah status insiden "${updated.title}" menjadi ${statusRaw.toUpperCase()}`,
+      user: actorName,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ incident: updated });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
 
 // Firewall (UFW) & Fail2ban IP Controls (local server)
 app.get('/api/security/firewall', async (_req, res) => {
@@ -833,6 +960,20 @@ app.post('/api/terminal/unlock', async (req: AuthenticatedRequest, res) => {
       description: `User "${username}" memverifikasi kata sandi dan membuka kunci akses Web Terminal (${config.unlockDurationMinutes} menit)`,
       user: actor.user,
       sourceIp: actor.sourceIp,
+    });
+    void recordIncident({
+      severity: 'medium',
+      category: 'access',
+      title: `Web Terminal Unlocked (${username})`,
+      detail: `User "${username}" membuka kunci akses Web Terminal selama ${config.unlockDurationMinutes} menit dari IP ${actor.sourceIp}`,
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      nodeRole: 'hub',
+      sourceTag: 'Web Terminal Access',
+      sourceIp: actor.sourceIp,
+      username,
+      dedupeKey: `terminal-unlock:${username}:${actor.sourceIp}`,
+      dedupeMs: 10_000,
     });
 
     res.json({

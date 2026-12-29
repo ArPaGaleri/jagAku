@@ -101,6 +101,7 @@ export default function App() {
   const [uptimeMonitors, setUptimeMonitors] = useState<UptimeMonitorSummary[]>([]);
   const [alertConfig, setAlertConfig] = useState<TelegramAlertConfigDTO | null>(null);
   const [alertHistory, setAlertHistory] = useState<AlertEvent[]>([]);
+  const [openIncidentsCount, setOpenIncidentsCount] = useState<number>(0);
   const [liveToasts, setLiveToasts] = useState<AlertEvent[]>([]);
   const [lastSeenAlertId, setLastSeenAlertId] = useState<string | null>(() => {
     try {
@@ -150,9 +151,17 @@ export default function App() {
       if (saved === 'configs') return 'nginx';
       if (
         saved &&
-        ['cluster', 'docker', 'telemetry', 'terminal', 'uptime', 'nginx', 'pm2', 'alerts'].includes(
-          saved
-        )
+        [
+          'cluster',
+          'docker',
+          'telemetry',
+          'terminal',
+          'uptime',
+          'nginx',
+          'pm2',
+          'incidents',
+          'alerts',
+        ].includes(saved)
       ) {
         return saved as MonitorSubTab;
       }
@@ -235,16 +244,17 @@ export default function App() {
         pollTickRef.current = tick + 1;
         const includeSecondary = forceFull || tick % 3 === 0;
 
-        const [mRes, hRes, cRes, dRes, aRes, uRes] = await Promise.all([
+        const [mRes, hRes, cRes, dRes, aRes, uRes, iRes] = await Promise.all([
           authFetch('/api/system/metrics'),
           authFetch(`/api/system/history?range=${telemetryRange}`),
           authFetch(`/api/cluster/nodes?range=${telemetryRange}`),
           includeSecondary ? authFetch('/api/docker/containers') : Promise.resolve(null),
           includeSecondary ? authFetch('/api/alerts/config') : Promise.resolve(null),
           includeSecondary ? authFetch('/api/uptime/monitors') : Promise.resolve(null),
+          includeSecondary ? authFetch('/api/incidents?limit=1') : Promise.resolve(null),
         ]);
 
-        const anyRateLimited = [mRes, hRes, cRes, dRes, aRes, uRes].some(
+        const anyRateLimited = [mRes, hRes, cRes, dRes, aRes, uRes, iRes].some(
           (r) => r && r.status === 429
         );
         if (anyRateLimited) {
@@ -357,6 +367,12 @@ export default function App() {
         const uData = (await uRes.json()) as { monitors: UptimeMonitorSummary[] };
         setUptimeMonitors(uData.monitors);
       }
+      if (iRes && iRes.ok) {
+        const iData = (await iRes.json()) as { counts?: { open?: number } };
+        if (typeof iData.counts?.open === 'number') {
+          setOpenIncidentsCount(iData.counts.open);
+        }
+      }
     } catch {
       // transient network retry on next poll
     } finally {
@@ -411,6 +427,7 @@ export default function App() {
     setUptimeMonitors([]);
     setAlertConfig(null);
     setAlertHistory([]);
+    setOpenIncidentsCount(0);
     setLiveToasts([]);
     alertBaselineInitRef.current = false;
     seenAlertIdsRef.current.clear();
@@ -723,6 +740,12 @@ export default function App() {
         }}
         uptimeUpCount={uptimeUpCount}
         uptimeTotalCount={uptimeMonitors.length}
+        isIncidentsActive={activeTab === 'monitor' && monitorSubTab === 'incidents'}
+        onOpenIncidents={() => {
+          setMonitorSubTab('incidents');
+          setActiveTab('monitor');
+        }}
+        openIncidentsCount={openIncidentsCount}
         metrics={metrics}
         runningContainers={runningContainers}
         totalContainers={containers.length}
@@ -754,6 +777,7 @@ export default function App() {
           onToggleMobileMenu={() => setMobileMenuOpen(true)}
           alertHistory={alertHistory}
           unreadCount={unreadCount}
+          openIncidentsCount={openIncidentsCount}
           onMarkAllRead={handleMarkAllRead}
           onOpenAlertsPage={() => {
             handleMarkAllRead();
@@ -843,6 +867,7 @@ export default function App() {
                 onRefreshUptime={fetchAllData}
                 authToken={authToken}
                 authFetch={authFetch}
+                onOpenIncidentsCountChange={setOpenIncidentsCount}
               />
             )}
           </div>

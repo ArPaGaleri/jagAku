@@ -12,6 +12,7 @@ import type {
   UptimeMonitorSummary,
 } from '../src/types/system.ts';
 import { formatAlertNotificationTitle, resolveAlertDeepLink } from '../src/utils/format.ts';
+import { markIncidentTelegramDelivered, recordIncident } from './incidentService.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const ALERTS_FILE = path.join(DATA_DIR, 'alerts.json');
@@ -748,6 +749,84 @@ async function broadcastAlertToPwa(event: AlertEvent, timezone: string): Promise
   }
 }
 
+async function recordIncidentFromAlertEvent(event: AlertEvent): Promise<void> {
+  if (
+    event.severity === 'resolved' ||
+    event.metric === 'recovery' ||
+    event.metric === 'test' ||
+    event.metric === 'login' ||
+    event.metric === 'security' ||
+    event.metric === 'power'
+  ) {
+    return;
+  }
+
+  const isLocal = event.nodeId === 'local-node';
+  let category: 'system' | 'network' | 'container' | 'availability' = 'system';
+  let severity: 'critical' | 'high' | 'medium' | 'info' =
+    event.severity === 'critical' ? 'critical' : event.severity === 'warning' ? 'high' : 'info';
+  let sourceTag = isLocal ? 'Hub Telemetry' : 'Remote Agent Telemetry';
+  let nodeRole: 'hub' | 'agent' | 'domain' = isLocal
+    ? 'hub'
+    : event.nodeId.startsWith('srv-')
+    ? 'agent'
+    : 'domain';
+  let title = `${event.nodeName} · ${event.metric.toUpperCase()} Alert`;
+
+  if (event.metric === 'offline') {
+    category = 'availability';
+    severity = 'critical';
+    sourceTag = 'Cluster Heartbeat';
+    title = `Server Offline / Unreachable (${event.nodeName})`;
+  } else if (event.metric === 'container') {
+    category = 'container';
+    severity = event.severity === 'critical' ? 'critical' : 'high';
+    sourceTag = 'Docker Health';
+    title = `Container Issue on ${event.nodeName}`;
+  } else if (event.metric === 'bandwidth' || event.metric === 'latency') {
+    category = 'network';
+    severity = event.severity === 'critical' ? 'high' : 'medium';
+    title = `${event.nodeName} · Network ${event.metric === 'latency' ? 'Latency' : 'Bandwidth'} Alert`;
+  } else if (event.metric === 'domain') {
+    category = 'network';
+    severity = 'critical';
+    sourceTag = 'Domain & SSL Probe';
+    nodeRole = 'domain';
+    title = `Domain Down: ${event.nodeName}`;
+  } else if (event.metric === 'ssl' || event.metric === 'domain_expiry') {
+    category = 'network';
+    severity = event.severity === 'critical' ? 'critical' : 'medium';
+    sourceTag = 'Domain & SSL Probe';
+    nodeRole = 'domain';
+    title =
+      event.metric === 'ssl'
+        ? `SSL Expiry Warning: ${event.nodeName}`
+        : `Domain Expiry Warning: ${event.nodeName}`;
+  } else if (event.metric === 'battery') {
+    category = 'system';
+    severity = event.severity === 'critical' ? 'critical' : 'medium';
+    title = `Low Battery on ${event.nodeName}`;
+  }
+
+  try {
+    await recordIncident({
+      severity,
+      category,
+      title,
+      detail: `${event.message} (Nilai: ${event.valueLabel}, Batas: ${event.thresholdLabel})`,
+      nodeId: event.nodeId,
+      nodeName: event.nodeName,
+      nodeRole,
+      sourceTag,
+      telegramDelivered: event.telegramSent,
+      dedupeKey: `alert:${event.nodeId}:${event.metric}:${event.valueLabel}`,
+      dedupeMs: 15_000,
+    });
+  } catch (err) {
+    console.warn('[jagaku-incidents] Gagal mencatat insiden alert:', (err as Error).message);
+  }
+}
+
 async function appendAlertEvent(event: AlertEvent): Promise<void> {
   return withAlertLock(async () => {
     const config = await readAlertConfig();
@@ -756,6 +835,8 @@ async function appendAlertEvent(event: AlertEvent): Promise<void> {
       ...config,
       history: nextHistory,
     });
+    // Record into independent incident queue (never cleared by DELETE /api/alerts/history)
+    void recordIncidentFromAlertEvent(event);
     // Asynchronously dispatch Web Push to all subscribed PWA devices without blocking file save
     void broadcastAlertToPwa(event, config.timezone).then((sentCount) => {
       if (sentCount > 0) {
@@ -1629,22 +1710,6 @@ export async function dispatchNodePowerAlert(params: {
   force?: boolean;
   nodeNotificationsEnabled?: boolean;
 }): Promise<AlertEvent> {
-  if (!params.force && params.nodeNotificationsEnabled === false) {
-    return {
-      id: crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      nodeId: params.nodeId,
-      nodeName: params.nodeName,
-      metric: 'power',
-      severity: 'info',
-      valueLabel: '-',
-      thresholdLabel: 'Dinonaktifkan',
-      message: `Notifikasi power untuk ${params.nodeName} dinonaktifkan`,
-      telegramSent: false,
-      telegramStatus: 'Notifikasi server ini dinonaktifkan',
-    };
-  }
-
   if (!params.force && !claimEventDispatchSlot(`power:${params.nodeId}:${params.eventKind}`, 5000)) {
     return {
       id: crypto.randomUUID(),
@@ -1658,6 +1723,53 @@ export async function dispatchNodePowerAlert(params: {
       message: `Notifikasi power duplikat untuk ${params.nodeName} ditahan`,
       telegramSent: false,
       telegramStatus: 'Duplikat ditahan (< 5 detik)',
+    };
+  }
+
+  let incidentId: string | null = null;
+  if (!params.force) {
+    try {
+      const inc = await recordIncident({
+        severity:
+          params.eventKind === 'shutdown'
+            ? 'high'
+            : params.eventKind === 'scheduled_shutdown'
+            ? 'medium'
+            : 'info',
+        category: 'system',
+        title:
+          params.eventKind === 'startup'
+            ? `Server Started / Booted (${params.nodeName})`
+            : params.eventKind === 'scheduled_shutdown'
+            ? `Scheduled Shutdown Detected (${params.nodeName})`
+            : `Server Shutdown / Restart (${params.nodeName})`,
+        detail: params.detail,
+        nodeId: params.nodeId,
+        nodeName: params.nodeName,
+        nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+        sourceTag: params.nodeId === 'local-node' ? 'Hub Power Lifecycle' : 'Agent Power Lifecycle',
+        dedupeKey: `power:${params.nodeId}:${params.eventKind}`,
+        dedupeMs: 15_000,
+      });
+      incidentId = inc.id;
+    } catch {
+      // ignore incident store failure so alert dispatch continues
+    }
+  }
+
+  if (!params.force && params.nodeNotificationsEnabled === false) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'power',
+      severity: 'info',
+      valueLabel: '-',
+      thresholdLabel: 'Dinonaktifkan',
+      message: `Notifikasi power untuk ${params.nodeName} dinonaktifkan`,
+      telegramSent: false,
+      telegramStatus: 'Notifikasi server ini dinonaktifkan',
     };
   }
 
@@ -1703,6 +1815,10 @@ export async function dispatchNodePowerAlert(params: {
           : 'Notifikasi power server nonaktif',
       };
 
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
   const event: AlertEvent = {
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
@@ -1732,22 +1848,6 @@ export async function dispatchServerLoginAlert(params: {
   force?: boolean;
   nodeNotificationsEnabled?: boolean;
 }): Promise<AlertEvent> {
-  if (!params.force && params.nodeNotificationsEnabled === false) {
-    return {
-      id: crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      nodeId: params.nodeId,
-      nodeName: params.nodeName,
-      metric: 'login',
-      severity: 'info',
-      valueLabel: `${params.username} (${params.sourceIp})`,
-      thresholdLabel: params.method,
-      message: `Notifikasi login untuk ${params.nodeName} dinonaktifkan`,
-      telegramSent: false,
-      telegramStatus: 'Notifikasi server ini dinonaktifkan',
-    };
-  }
-
   if (!params.force) {
     const uKey = params.username.trim().toLowerCase();
     const ipKey = params.sourceIp.trim().toLowerCase();
@@ -1786,10 +1886,63 @@ export async function dispatchServerLoginAlert(params: {
     recentEventDispatches.set(userKey, Date.now());
   }
 
+  const isSsh = params.method.toLowerCase().includes('ssh');
+  const isDashboard = params.method.toLowerCase().includes('dashboard');
+  const isRecovery = params.method.toLowerCase().includes('recovery');
+  const isRootUser = params.username.trim().toLowerCase() === 'root';
+
+  let incidentId: string | null = null;
+  if (!params.force) {
+    try {
+      const inc = await recordIncident({
+        severity: isRecovery ? 'high' : isSsh && isRootUser ? 'high' : isSsh ? 'medium' : 'info',
+        category: 'access',
+        title: isSsh
+          ? `SSH Access (${params.username} from ${params.sourceIp})`
+          : isDashboard
+          ? `Hub Dashboard Login (${params.username})`
+          : `Server Access (${params.username} from ${params.sourceIp})`,
+        detail: `Metode: ${params.method} · User: ${params.username} · IP: ${params.sourceIp}${
+          params.detail ? ` · ${params.detail}` : ''
+        }`,
+        nodeId: params.nodeId,
+        nodeName: params.nodeName,
+        nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+        sourceTag: isDashboard
+          ? 'Hub Web Auth'
+          : params.nodeId === 'local-node'
+          ? 'Hub SSH / Console'
+          : 'Agent SSH / Console',
+        sourceIp: params.sourceIp,
+        username: params.username,
+        dedupeKey: `login:${params.nodeId}:${params.username.toLowerCase()}:${params.sourceIp.toLowerCase()}:${params.method.toLowerCase()}`,
+        dedupeMs: 10_000,
+      });
+      incidentId = inc.id;
+    } catch {
+      // ignore incident store failure so alert dispatch continues
+    }
+  }
+
+  if (!params.force && params.nodeNotificationsEnabled === false) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'login',
+      severity: 'info',
+      valueLabel: `${params.username} (${params.sourceIp})`,
+      thresholdLabel: params.method,
+      message: `Notifikasi login untuk ${params.nodeName} dinonaktifkan`,
+      telegramSent: false,
+      telegramStatus: 'Notifikasi server ini dinonaktifkan',
+    };
+  }
+
   const config = await readAlertConfig();
   const creds = getEffectiveCredentials(config);
 
-  const isSsh = params.method.toLowerCase().includes('ssh');
   const titleText = isSsh ? 'LOGIN SSH TERDETEKSI' : 'AKTIVITAS LOGIN SERVER';
 
   const html = [
@@ -1821,6 +1974,10 @@ export async function dispatchServerLoginAlert(params: {
           ? 'Notifikasi Telegram nonaktif'
           : 'Notifikasi login server nonaktif',
       };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
 
   const event: AlertEvent = {
     id: crypto.randomUUID(),
@@ -1938,13 +2095,34 @@ export async function dispatchSshBruteForceAlert(params: {
   lastUser?: string;
   nodeNotificationsEnabled?: boolean;
 }): Promise<void> {
+  const dedupeKey = `bruteforce:${params.nodeId}:${params.ip}`;
+  if (!claimEventDispatchSlot(dedupeKey, 60_000)) return;
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: 'critical',
+      category: 'security',
+      title: `SSH Brute-Force Attempt (${params.ip})`,
+      detail: `Percobaan gagal SSH: ${params.recentCount}x dalam 15 menit (total 24j: ${params.total24hCount}x) · Target user: ${params.lastUser || 'unknown'}`,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: 'SSH Brute-Force Defense',
+      sourceIp: params.ip,
+      username: params.lastUser || undefined,
+      dedupeKey,
+      dedupeMs: 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore incident store failure so alert dispatch continues
+  }
+
   const config = await readAlertConfig();
   if (isMaintenanceActive(config)) return;
   if (!config.globalThresholds.loginAlert) return;
   if (params.nodeNotificationsEnabled === false) return;
-
-  const dedupeKey = `bruteforce:${params.nodeId}:${params.ip}`;
-  if (!claimEventDispatchSlot(dedupeKey, 60_000)) return;
 
   const creds = getEffectiveCredentials(config);
   const html = [
@@ -1964,6 +2142,10 @@ export async function dispatchSshBruteForceAlert(params: {
         sent: false,
         statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
       };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
 
   if (!delivery.deduplicated) {
     await appendAlertEvent({

@@ -734,3 +734,53 @@ export interface FirewallStatusSnapshot {
   blockedIps: string[];
   checkedAt: string;
 }
+
+export type IncidentSeverity = 'critical' | 'high' | 'medium' | 'info';
+export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
+export type IncidentCategory =
+  | 'access'
+  | 'security'
+  | 'system'
+  | 'network'
+  | 'container'
+  | 'availability';
+
+export interface IncidentItem {
+  id: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  category: IncidentCategory;
+  title: string;
+  detail: string;
+  nodeId: string;
+  nodeName: string;
+  nodeRole: 'hub' | 'agent' | 'domain';
+  sourceTag: string;
+  sourceIp?: string;
+  username?: string;
+  telegramDelivered: boolean;
+  createdAt: string;
+  updatedAt: string;
+  acknowledgedAt?: string;
+  acknowledgedBy?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+}
+
+export interface IncidentCounts {
+  total: number;
+  open: number;
+  acknowledged: number;
+  resolved: number;
+  critical: number;
+  high: number;
+  medium: number;
+  info: number;
+}
+
+export interface IncidentsResponse {
+  incidents: IncidentItem[];
+  counts: IncidentCounts;
+  nodes: Array<{ id: string; name: string; role: 'hub' | 'agent' | 'domain' }>;
+}
+
