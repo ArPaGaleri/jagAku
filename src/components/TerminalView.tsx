@@ -741,7 +741,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             const active = node.id === activeNodeId;
             const disabled = node.thresholds.terminalEnabled === false;
             const dotClass =
-              node.status === 'offline'
+              node.status === 'disabled' || node.disabled
+                ? 'bg-zinc-400'
+                : node.status === 'offline'
                 ? 'bg-red-500'
                 : node.status === 'warning' || node.status === 'critical'
                 ? 'bg-amber-500'

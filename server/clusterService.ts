@@ -179,6 +179,7 @@ interface StoredRemoteNode {
   pullBearerToken?: string;
   tokenPreview: string;
   thresholds: NodeThresholds;
+  disabled?: boolean;
   composePaths?: string[];
   createdAt: string;
 }
@@ -186,6 +187,7 @@ interface StoredRemoteNode {
 interface StoredClusterConfig {
   localName: string;
   localRegion: string;
+  localDisabled?: boolean;
   localThresholds: NodeThresholds;
   localComposePaths?: string[];
   remoteNodes: StoredRemoteNode[];
@@ -319,11 +321,11 @@ function sanitizeThresholds(
 export async function isNodeNotificationsEnabled(nodeId: string): Promise<boolean> {
   const config = await readClusterConfig();
   if (nodeId === 'local-node') {
-    return config.localThresholds.notificationsEnabled !== false;
+    return !config.localDisabled && config.localThresholds.notificationsEnabled !== false;
   }
   const node = config.remoteNodes.find((n) => n.id === nodeId);
   if (!node) return true;
-  return node.thresholds.notificationsEnabled !== false;
+  return !node.disabled && node.thresholds.notificationsEnabled !== false;
 }
 
 function sha256Hex(raw: string): string {
@@ -455,6 +457,7 @@ async function readClusterConfig(): Promise<StoredClusterConfig> {
         typeof parsed.localRegion === 'string' && parsed.localRegion.trim()
           ? parsed.localRegion.trim()
           : 'Host Lokal',
+      localDisabled: Boolean(parsed.localDisabled),
       localThresholds: sanitizeThresholds(parsed.localThresholds),
       localComposePaths: Array.isArray(parsed.localComposePaths)
         ? parsed.localComposePaths
@@ -465,6 +468,7 @@ async function readClusterConfig(): Promise<StoredClusterConfig> {
       remoteNodes: Array.isArray(parsed.remoteNodes)
         ? parsed.remoteNodes.map((n) => ({
             ...n,
+            disabled: Boolean(n.disabled),
             thresholds: sanitizeThresholds(n.thresholds),
             composePaths: Array.isArray(n.composePaths)
               ? n.composePaths
@@ -1547,6 +1551,7 @@ export async function listClusterNodes(
   };
   const localHistory = getTelemetryHistory(range);
 
+  const localDisabled = Boolean(config.localDisabled);
   const localDraft: ServerNodeSummary = {
     id: 'local-node',
     name: config.localName,
@@ -1554,7 +1559,8 @@ export async function listClusterNodes(
     mode: 'local',
     hasToken: false,
     isLocal: true,
-    status: 'online',
+    disabled: localDisabled,
+    status: localDisabled ? 'disabled' : 'online',
     lastSeenAt: new Date(enrichedLocalMetrics.timestamp).toISOString(),
     lastError: null,
     metrics: enrichedLocalMetrics,
@@ -1563,23 +1569,26 @@ export async function listClusterNodes(
     activeAlerts: [],
     recentCommands: getNodeRecentCommands('local-node'),
   };
-  const localEffective = await getEffectiveThresholdsForNode(localDraft);
-  const localEval = computeStatus(
-    true,
-    enrichedLocalMetrics,
-    enrichedLocalMetrics.timestamp,
-    {
-      ...localEffective,
-      latencyMs: config.localThresholds.latencyMs,
-      packetLossPercent: config.localThresholds.packetLossPercent,
-    },
-    localHistory
-  );
-  localDraft.status = localEval.status;
-  localDraft.activeAlerts = localEval.activeAlerts;
+  if (!localDisabled) {
+    const localEffective = await getEffectiveThresholdsForNode(localDraft);
+    const localEval = computeStatus(
+      true,
+      enrichedLocalMetrics,
+      enrichedLocalMetrics.timestamp,
+      {
+        ...localEffective,
+        latencyMs: config.localThresholds.latencyMs,
+        packetLossPercent: config.localThresholds.packetLossPercent,
+      },
+      localHistory
+    );
+    localDraft.status = localEval.status;
+    localDraft.activeAlerts = localEval.activeAlerts;
+  }
 
   const remotes: ServerNodeSummary[] = [];
   for (const node of config.remoteNodes) {
+    const isDisabled = Boolean(node.disabled);
     const state = runtimeStates.get(node.id);
     const remoteTraffic = state?.metrics
       ? getTrafficQuotaSummarySync(
@@ -1624,33 +1633,40 @@ export async function listClusterNodes(
       hasToken: Boolean(node.tokenHash || node.pullBearerToken),
       tokenPreview: node.tokenPreview,
       isLocal: false,
-      status: 'offline',
+      disabled: isDisabled,
+      status: isDisabled ? 'disabled' : 'offline',
       lastSeenAt: state?.lastSeenAt ? new Date(state.lastSeenAt).toISOString() : null,
-      lastError: state?.lastError ?? null,
+      lastError: isDisabled ? null : state?.lastError ?? null,
       metrics: remoteMetrics,
       history: state?.history ? downsampleHistory(state.history, range) : [],
       thresholds: node.thresholds,
       activeAlerts: [],
       recentCommands: getNodeRecentCommands(node.id),
     };
-    const eff = await getEffectiveThresholdsForNode(draft);
-    const evaluated = computeStatus(
-      false,
-      draft.metrics,
-      state?.lastSeenAt ?? null,
-      {
-        ...eff,
-        latencyMs: node.thresholds.latencyMs,
-        packetLossPercent: node.thresholds.packetLossPercent,
-      },
-      state?.history ?? []
-    );
-    draft.status = evaluated.status;
-    draft.activeAlerts = evaluated.activeAlerts;
+    if (!isDisabled) {
+      const eff = await getEffectiveThresholdsForNode(draft);
+      const evaluated = computeStatus(
+        false,
+        draft.metrics,
+        state?.lastSeenAt ?? null,
+        {
+          ...eff,
+          latencyMs: node.thresholds.latencyMs,
+          packetLossPercent: node.thresholds.packetLossPercent,
+        },
+        state?.history ?? []
+      );
+      draft.status = evaluated.status;
+      draft.activeAlerts = evaluated.activeAlerts;
+    }
     remotes.push(draft);
   }
 
-  return [localDraft, ...remotes];
+  const allNodes = [localDraft, ...remotes];
+  return [
+    ...allNodes.filter((n) => !n.disabled),
+    ...allNodes.filter((n) => n.disabled),
+  ];
 }
 
 export async function createRemoteNode(
@@ -1754,6 +1770,7 @@ export async function updateNodeSettings(
   payload: {
     name?: string;
     region?: string;
+    disabled?: boolean;
     endpointUrl?: string;
     pullBearerToken?: string;
     thresholds?: Partial<NodeThresholds>;
@@ -1763,27 +1780,42 @@ export async function updateNodeSettings(
   const config = await readClusterConfig();
 
   if (nodeId === 'local-node') {
+    const prevDisabled = Boolean(config.localDisabled);
     if (typeof payload.name === 'string' && payload.name.trim()) {
       config.localName = payload.name.trim().slice(0, 48);
     }
     if (typeof payload.region === 'string' && payload.region.trim()) {
       config.localRegion = payload.region.trim().slice(0, 40);
     }
+    if (typeof payload.disabled === 'boolean') {
+      config.localDisabled = payload.disabled;
+    }
     if (payload.thresholds) {
       config.localThresholds = sanitizeThresholds(payload.thresholds, config.localThresholds);
     }
     await persistClusterConfig(config);
     const nodes = await listClusterNodes();
+    const updatedLocal = nodes.find((n) => n.id === 'local-node') ?? nodes[0];
+    const disabledChanged =
+      typeof payload.disabled === 'boolean' && payload.disabled !== prevDisabled;
     void recordServerActivity({
       nodeId: 'local-node',
       nodeName: config.localName,
       category: 'config',
-      action: 'node_update',
-      description: `Mengubah pengaturan / threshold server "${config.localName}"`,
+      action: disabledChanged
+        ? config.localDisabled
+          ? 'node_disable'
+          : 'node_enable'
+        : 'node_update',
+      description: disabledChanged
+        ? config.localDisabled
+          ? `Menonaktifkan sementara pemantauan server "${config.localName}"`
+          : `Mengaktifkan kembali pemantauan server "${config.localName}"`
+        : `Mengubah pengaturan / threshold server "${config.localName}"`,
       user: actor?.user ?? 'Admin',
       sourceIp: actor?.sourceIp,
     });
-    return nodes[0];
+    return updatedLocal;
   }
 
   const idx = config.remoteNodes.findIndex((n) => n.id === nodeId);
@@ -1792,11 +1824,15 @@ export async function updateNodeSettings(
   }
 
   const target = config.remoteNodes[idx];
+  const prevDisabled = Boolean(target.disabled);
   if (typeof payload.name === 'string' && payload.name.trim()) {
     target.name = payload.name.trim().slice(0, 48);
   }
   if (typeof payload.region === 'string' && payload.region.trim()) {
     target.region = payload.region.trim().slice(0, 40);
+  }
+  if (typeof payload.disabled === 'boolean') {
+    target.disabled = payload.disabled;
   }
   if (target.mode === 'pull' && typeof payload.endpointUrl === 'string' && payload.endpointUrl.trim()) {
     const safeUrl = await validateSafePullUrl(payload.endpointUrl);
@@ -1816,12 +1852,22 @@ export async function updateNodeSettings(
   const nodes = await listClusterNodes();
   const updated = nodes.find((n) => n.id === nodeId);
   if (!updated) throw new Error('Server tidak ditemukan.');
+  const disabledChanged =
+    typeof payload.disabled === 'boolean' && payload.disabled !== prevDisabled;
   void recordServerActivity({
     nodeId: updated.id,
     nodeName: updated.name,
     category: 'config',
-    action: 'node_update',
-    description: `Mengubah pengaturan / threshold server "${updated.name}"`,
+    action: disabledChanged
+      ? target.disabled
+        ? 'node_disable'
+        : 'node_enable'
+      : 'node_update',
+    description: disabledChanged
+      ? target.disabled
+        ? `Menonaktifkan sementara server "${updated.name}"`
+        : `Mengaktifkan kembali server "${updated.name}"`
+      : `Mengubah pengaturan / threshold server "${updated.name}"`,
     user: actor?.user ?? 'Admin',
     sourceIp: actor?.sourceIp,
   });
@@ -2156,6 +2202,18 @@ export async function ingestRemoteNodeMetrics(
 
   if (payload.commandResults) {
     applyCommandAckResults(node.id, node.name, payload.commandResults);
+  }
+
+  if (node.disabled) {
+    const nodes = await listClusterNodes();
+    const matched = nodes.find((n) => n.id === node.id);
+    if (!matched) throw new Error('Server tidak ditemukan.');
+    return {
+      node: matched,
+      commands: [],
+      dockerComposePaths: node.composePaths ?? [],
+      pingTarget: node.thresholds.pingTarget ?? '',
+    };
   }
 
   const prevState = runtimeStates.get(node.id);
@@ -2508,7 +2566,7 @@ export async function executeNodeControlAction(
       };
       saveNodeCommand(command);
       const nodes = await listClusterNodes();
-      return { command, node: nodes[0] };
+      return { command, node: nodes.find((n) => n.id === 'local-node') ?? nodes[0] };
     } catch (err) {
       const command: RemoteCommandItem = {
         id: cmdId,
@@ -3666,8 +3724,9 @@ export function startClusterMonitor(): void {
     try {
       const now = Date.now();
       const config = await readClusterConfig();
-      const localNotifEnabled = config.localThresholds.notificationsEnabled !== false;
-      const pullNodes = config.remoteNodes.filter((n) => n.mode === 'pull');
+      const localNotifEnabled =
+        !config.localDisabled && config.localThresholds.notificationsEnabled !== false;
+      const pullNodes = config.remoteNodes.filter((n) => n.mode === 'pull' && !n.disabled);
       if (pullNodes.length > 0) {
         await Promise.allSettled(pullNodes.map((n) => pollPullNode(n)));
       }
@@ -3778,7 +3837,8 @@ export function startClusterMonitor(): void {
 
       // Evaluate Network & Socket Defense watchdogs + Process Integrity watchdogs (lightweight, every 20s)
       if (shouldPollActivity) {
-        void evaluateClusterDefenseWatchdogs(nodes).catch(() => undefined);
+        const activeNodes = nodes.filter((n) => !n.disabled && n.status !== 'disabled');
+        void evaluateClusterDefenseWatchdogs(activeNodes).catch(() => undefined);
       }
     } catch {
       // ignore transient monitor cycle error
@@ -3943,7 +4003,7 @@ export async function getAuthAuditSnapshot(nodeId?: string): Promise<AuthAuditRe
       id: node.id,
       name: node.name,
       isHub: node.isLocal,
-      online: node.status !== 'offline',
+      online: node.status !== 'offline' && node.status !== 'disabled',
       sessionCount: rawList.length,
     });
     if (nodeId && nodeId !== 'all' && node.id !== nodeId) continue;
@@ -3988,7 +4048,7 @@ export async function getNetworkDefenseSnapshot(
     id: node.id,
     name: node.name,
     isHub: node.isLocal,
-    online: node.status !== 'offline',
+    online: node.status !== 'offline' && node.status !== 'disabled',
     socketCount: totalByNode.get(node.id) ?? 0,
     rxRateKbps: node.metrics?.network.rxRateKbps ?? 0,
     txRateKbps: node.metrics?.network.txRateKbps ?? 0,

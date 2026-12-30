@@ -532,7 +532,7 @@ export interface TerminalSecurityConfig {
   commandGuardEnabled: boolean;
 }
 
-export type ServerNodeStatus = 'online' | 'warning' | 'critical' | 'offline';
+export type ServerNodeStatus = 'online' | 'warning' | 'critical' | 'offline' | 'disabled';
 export type TelemetryRange = '1m' | '5m' | '15m' | '1h';
 
 export interface ServerNodeSummary {
@@ -544,6 +544,7 @@ export interface ServerNodeSummary {
   hasToken: boolean;
   tokenPreview?: string;
   isLocal: boolean;
+  disabled?: boolean;
   status: ServerNodeStatus;
   lastSeenAt: string | null;
   lastError?: string | null;

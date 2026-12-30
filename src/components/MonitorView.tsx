@@ -186,6 +186,12 @@ function statusTextLabel(status: ServerNodeSummary['status']): {
         cls: 'text-zinc-500 dark:text-zinc-400 font-bold',
         rank: 4,
       };
+    case 'disabled':
+      return {
+        label: 'Nonaktif',
+        cls: 'text-zinc-500 dark:text-zinc-400 font-bold',
+        rank: 5,
+      };
     default:
       return {
         label: 'Online',
@@ -311,7 +317,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
 
   // Beszel Hub search, filter, sort, & layout state
   const [hubSearch, setHubSearch] = useState('');
-  const [hubFilter, setHubFilter] = useState<'all' | 'online' | 'alert' | 'offline'>('all');
+  const [hubFilter, setHubFilter] = useState<'all' | 'online' | 'alert' | 'offline' | 'disabled'>('all');
   const [alertHistoryFilter, setAlertHistoryFilter] = useState<'all' | 'login' | 'resource'>('all');
   const [serviceIpFilter, setServiceIpFilter] = useState<'all' | 'nginx' | 'pm2'>('all');
   const [hubView, setHubView] = useState<HubViewMode>(() => {
@@ -351,6 +357,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   const [addBusy, setAddBusy] = useState(false);
   const [addError, setAddError] = useState('');
   const [notifToggleBusyId, setNotifToggleBusyId] = useState<string | null>(null);
+  const [disableToggleBusyId, setDisableToggleBusyId] = useState<string | null>(null);
 
   // Revealed Push Token Modal state
   const [agentCredential, setAgentCredential] = useState<{
@@ -367,6 +374,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   const [editName, setEditName] = useState('');
   const [editRegion, setEditRegion] = useState('');
   const [editEndpoint, setEditEndpoint] = useState('');
+  const [editDisabled, setEditDisabled] = useState(false);
   const [editThresholds, setEditThresholds] = useState<NodeThresholds>(DEFAULT_CUSTOM_THRESHOLDS);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState('');
@@ -858,18 +866,28 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
 
   const rangeMeta = RANGE_OPTIONS.find((r) => r.id === telemetryRange) ?? RANGE_OPTIONS[1];
 
-  const onlineCount = clusterNodes.filter((n) => n.status !== 'offline').length;
-  const warningOrCritCount = clusterNodes.filter(
-    (n) => n.status === 'warning' || n.status === 'critical'
+  const onlineCount = clusterNodes.filter(
+    (n) => !n.disabled && n.status !== 'offline' && n.status !== 'disabled'
   ).length;
-  const offlineCount = clusterNodes.filter((n) => n.status === 'offline').length;
+  const warningOrCritCount = clusterNodes.filter(
+    (n) => !n.disabled && (n.status === 'warning' || n.status === 'critical')
+  ).length;
+  const offlineCount = clusterNodes.filter((n) => !n.disabled && n.status === 'offline').length;
+  const disabledCount = clusterNodes.filter((n) => n.disabled || n.status === 'disabled').length;
 
   const filteredAndSortedNodes = useMemo(() => {
     const q = hubSearch.trim().toLowerCase();
     const filtered = clusterNodes.filter((n) => {
-      if (hubFilter === 'online' && n.status !== 'online') return false;
-      if (hubFilter === 'alert' && n.status !== 'warning' && n.status !== 'critical') return false;
-      if (hubFilter === 'offline' && n.status !== 'offline') return false;
+      const isDisabled = Boolean(n.disabled || n.status === 'disabled');
+      if (hubFilter === 'online' && (isDisabled || n.status !== 'online')) return false;
+      if (
+        hubFilter === 'alert' &&
+        (isDisabled || (n.status !== 'warning' && n.status !== 'critical'))
+      ) {
+        return false;
+      }
+      if (hubFilter === 'offline' && (isDisabled || n.status !== 'offline')) return false;
+      if (hubFilter === 'disabled' && !isDisabled) return false;
       if (!q) return true;
       const localIps = getLocalIpsFromMetrics(n.metrics).join(' ');
       const haystack = `${n.name} ${n.region} ${n.metrics?.hostname ?? ''} ${localIps} ${
@@ -879,6 +897,10 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
     });
 
     return [...filtered].sort((a, b) => {
+      const aDisabled = Boolean(a.disabled || a.status === 'disabled');
+      const bDisabled = Boolean(b.disabled || b.status === 'disabled');
+      if (aDisabled !== bDisabled) return aDisabled ? 1 : -1;
+
       const dir = sortAsc ? 1 : -1;
       switch (sortKey) {
         case 'cpu':
@@ -980,6 +1002,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
     setEditName(node.name);
     setEditRegion(node.region);
     setEditEndpoint(node.endpointUrl ?? '');
+    setEditDisabled(Boolean(node.disabled || node.status === 'disabled'));
     setEditThresholds({
       ...DEFAULT_CUSTOM_THRESHOLDS,
       ...node.thresholds,
@@ -999,6 +1022,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
         body: JSON.stringify({
           name: editName,
           region: editRegion,
+          disabled: editDisabled,
           endpointUrl: editingNode.mode === 'pull' ? editEndpoint : undefined,
           thresholds: editThresholds,
         }),
@@ -1063,6 +1087,33 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
       setTgFeedback({ type: 'err', text: (err as Error).message });
     } finally {
       setNotifToggleBusyId(null);
+    }
+  };
+
+  const handleToggleNodeDisabled = async (node: ServerNodeSummary, nextDisabled: boolean) => {
+    setDisableToggleBusyId(node.id);
+    setTgFeedback(null);
+    try {
+      const res = await authFetch(`/api/cluster/nodes/${encodeURIComponent(node.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ disabled: nextDisabled }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? 'Gagal mengubah status aktif server.');
+      }
+      await onRefreshCluster();
+      setTgFeedback({
+        type: 'ok',
+        text: nextDisabled
+          ? `Server "${node.name}" dinonaktifkan sementara dan dipindahkan ke urutan terbawah.`
+          : `Server "${node.name}" diaktifkan kembali.`,
+      });
+    } catch (err) {
+      setTgFeedback({ type: 'err', text: (err as Error).message });
+    } finally {
+      setDisableToggleBusyId(null);
     }
   };
 
@@ -1539,10 +1590,14 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               </h1>
               <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 font-mono tabular-nums">
                 {pick(
-                  `${onlineCount}/${clusterNodes.length} Server Online · ${warningOrCritCount} Peringatan Batas · ${
+                  `${onlineCount}/${clusterNodes.length} Server Online · ${warningOrCritCount} Peringatan Batas${
+                    disabledCount > 0 ? ` · ${disabledCount} Dinonaktifkan` : ''
+                  } · ${
                     alertConfig?.enabled ? 'Notifikasi Telegram Aktif' : 'Notifikasi Telegram Nonaktif'
                   }`,
-                  `${onlineCount}/${clusterNodes.length} Servers Online · ${warningOrCritCount} Threshold Alerts · ${
+                  `${onlineCount}/${clusterNodes.length} Servers Online · ${warningOrCritCount} Threshold Alerts${
+                    disabledCount > 0 ? ` · ${disabledCount} Disabled` : ''
+                  } · ${
                     alertConfig?.enabled ? 'Telegram Alerts Enabled' : 'Telegram Alerts Disabled'
                   }`
                 )}
@@ -1710,9 +1765,16 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
                 {pick('Total Sistem', 'Total Systems')}
               </p>
-              <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
-                {clusterNodes.length}
-              </p>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <p className="font-display text-2xl font-extrabold tabular-nums text-zinc-950 dark:text-zinc-50">
+                  {clusterNodes.length}
+                </p>
+                {disabledCount > 0 && (
+                  <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                    {pick(`${disabledCount} nonaktif`, `${disabledCount} disabled`)}
+                  </span>
+                )}
+              </div>
             </div>
             <div className="neo-card rounded-2xl p-4">
               <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">
@@ -1754,13 +1816,20 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
                     { id: 'all', label: pick('Semua', 'All') },
                     { id: 'online', label: 'Online' },
                     { id: 'alert', label: pick('Peringatan', 'Alerts') },
                     { id: 'offline', label: 'Offline' },
+                    {
+                      id: 'disabled',
+                      label:
+                        disabledCount > 0
+                          ? `${pick('Nonaktif', 'Disabled')} (${disabledCount})`
+                          : pick('Nonaktif', 'Disabled'),
+                    },
                   ] as const
                 ).map((f) => (
                   <button
@@ -1918,10 +1987,13 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                       );
 
                       const localIps = getLocalIpsFromMetrics(m);
+                      const isNodeDisabled = Boolean(node.disabled || node.status === 'disabled');
                       return (
                         <tr
                           key={node.id}
-                          className="hover:bg-[#FAF9F6] dark:hover:bg-zinc-800/40 transition-colors"
+                          className={`hover:bg-[#FAF9F6] dark:hover:bg-zinc-800/40 transition-colors ${
+                            isNodeDisabled ? 'opacity-65' : ''
+                          }`}
                         >
                           <td className="py-3 px-4">
                             <button
@@ -1938,7 +2010,11 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                               <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
                                 {node.region} · {m?.hostname ?? node.id} ·{' '}
                                 {node.mode === 'local' ? 'Lokal' : node.mode.toUpperCase()}
-                                {node.thresholds.notificationsEnabled === false ? ' · Notif Nonaktif' : ''}
+                                {isNodeDisabled
+                                  ? ' · Dinonaktifkan'
+                                  : node.thresholds.notificationsEnabled === false
+                                  ? ' · Notif Nonaktif'
+                                  : ''}
                               </p>
                               <p
                                 className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300 mt-0.5 flex items-center gap-1"
@@ -2101,6 +2177,30 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                disabled={disableToggleBusyId === node.id}
+                                onClick={() =>
+                                  void handleToggleNodeDisabled(node, !isNodeDisabled)
+                                }
+                                className={`neo-btn-secondary p-1.5 rounded-lg disabled:opacity-50 ${
+                                  isNodeDisabled
+                                    ? 'text-amber-700 dark:text-amber-300 border-amber-500/60'
+                                    : 'text-zinc-600 dark:text-zinc-300'
+                                }`}
+                                title={
+                                  isNodeDisabled
+                                    ? 'Server dinonaktifkan sementara (klik untuk aktifkan kembali)'
+                                    : 'Nonaktifkan pemantauan & alert server ini sementara'
+                                }
+                                aria-label="Nonaktifkan atau aktifkan server sementara"
+                              >
+                                {isNodeDisabled ? (
+                                  <Play className="w-3.5 h-3.5" />
+                                ) : (
+                                  <PauseCircle className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openEditModal(node)}
                                 className="neo-btn-secondary p-1.5 rounded-lg"
                                 title="Atur batas & skrip agent"
@@ -2164,11 +2264,14 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                   : alertConfig?.globalThresholds.storagePercent ?? 90;
 
                 const localIps = getLocalIpsFromMetrics(m);
+                const isNodeDisabled = Boolean(node.disabled || node.status === 'disabled');
 
                 return (
                   <div
                     key={node.id}
-                    className="neo-card rounded-2xl p-5 flex flex-col justify-between gap-4"
+                    className={`neo-card rounded-2xl p-5 flex flex-col justify-between gap-4 transition-opacity ${
+                      isNodeDisabled ? 'opacity-65 hover:opacity-100' : ''
+                    }`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-3">
@@ -2184,7 +2287,11 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                               ? 'Push Agent'
                               : 'Pull HTTP'}{' '}
                             · {m?.hostname ?? node.id}
-                            {node.thresholds.notificationsEnabled === false ? ' · Notif Off' : ''}
+                            {isNodeDisabled
+                              ? ' · Dinonaktifkan'
+                              : node.thresholds.notificationsEnabled === false
+                              ? ' · Notif Off'
+                              : ''}
                           </p>
                           <p
                             className="mt-1.5 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 truncate"
@@ -2202,6 +2309,18 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                         </span>
                       </div>
 
+                      {isNodeDisabled && (
+                        <div className="mt-3 p-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-600 dark:text-zinc-300 flex items-center gap-2">
+                          <PauseCircle className="w-4 h-4 shrink-0 text-zinc-500" />
+                          <span>
+                            {pick(
+                              'Server dinonaktifkan sementara — pemantauan & alert dijeda.',
+                              'Server temporarily disabled — monitoring & alerts paused.'
+                            )}
+                          </span>
+                        </div>
+                      )}
+
                       {node.activeAlerts.length > 0 && (
                         <div className="mt-3 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-900 text-xs font-bold text-red-700 dark:text-red-300 flex items-start gap-2">
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2209,7 +2328,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                         </div>
                       )}
 
-                      {node.lastError && !node.isLocal && (
+                      {node.lastError && !node.isLocal && !isNodeDisabled && (
                         <p className="mt-2 text-[11px] font-mono text-red-600 dark:text-red-400 truncate">
                           Error: {node.lastError}
                         </p>
@@ -2358,6 +2477,28 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                           <span>
                             {node.thresholds.notificationsEnabled === false ? 'Notif Off' : 'Notif On'}
                           </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disableToggleBusyId === node.id}
+                          onClick={() => void handleToggleNodeDisabled(node, !isNodeDisabled)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                            isNodeDisabled
+                              ? 'neo-btn-primary'
+                              : 'neo-btn-secondary text-zinc-700 dark:text-zinc-300'
+                          }`}
+                          title={
+                            isNodeDisabled
+                              ? 'Aktifkan kembali pemantauan & notifikasi server ini'
+                              : 'Nonaktifkan pemantauan & notifikasi server ini sementara'
+                          }
+                        >
+                          {isNodeDisabled ? (
+                            <Play className="w-3.5 h-3.5" />
+                          ) : (
+                            <PauseCircle className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isNodeDisabled ? 'Aktifkan' : 'Nonaktifkan'}</span>
                         </button>
                         <button
                           type="button"
@@ -6831,6 +6972,18 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                   />
                   <span className="font-bold text-zinc-800 dark:text-zinc-200">
                     Aktifkan notifikasi alert & Telegram untuk server ini
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editDisabled}
+                    onChange={(e) => setEditDisabled(e.target.checked)}
+                    className="w-4 h-4 accent-[#F5C518]"
+                  />
+                  <span className="font-bold text-zinc-800 dark:text-zinc-200">
+                    Nonaktifkan sementara server ini (jeda pemantauan &amp; pindah ke urutan bawah)
                   </span>
                 </label>
 

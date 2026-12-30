@@ -179,6 +179,9 @@ export function evaluateProcessWatchStatuses(
     const normUnit = patLower.endsWith('.service') ? patLower : `${patLower}.service`;
 
     for (const node of targetNodes) {
+      if (node.disabled || node.status === 'disabled') {
+        continue;
+      }
       if (!node.metrics || node.status === 'offline') {
         results.push({
           ruleId: rule.id,
@@ -263,7 +266,7 @@ export function buildProcessDefenseData(
     id: node.id,
     name: node.name,
     isHub: node.isLocal,
-    online: node.status !== 'offline',
+    online: node.status !== 'offline' && node.status !== 'disabled',
     watchedCount: allStatuses.filter((st) => st.nodeId === node.id).length,
     databases: detectNodeDatabaseServices(node),
   }));

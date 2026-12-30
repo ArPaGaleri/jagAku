@@ -1096,16 +1096,18 @@ export async function evaluateClusterAlerts(nodes: ServerNodeSummary[]): Promise
     const requiredStreak = config.globalThresholds.consecutiveChecks;
 
     for (const node of nodes) {
-    if (node.thresholds.notificationsEnabled === false) {
+    if (node.disabled || node.status === 'disabled' || node.thresholds.notificationsEnabled === false) {
+      const keepOfflineTracker =
+        !node.disabled && node.status === 'offline';
       for (const trackerKey of Array.from(alertTrackers.keys())) {
         if (trackerKey.startsWith(`${node.id}:`)) {
-          if (trackerKey === `${node.id}:offline` && node.status === 'offline') {
+          if (keepOfflineTracker && trackerKey === `${node.id}:offline`) {
             continue;
           }
           alertTrackers.delete(trackerKey);
         }
       }
-      if (node.status !== 'offline' && config.offlineAlertedNodes[node.id]) {
+      if ((node.disabled || node.status !== 'offline') && config.offlineAlertedNodes[node.id]) {
         await setNodeOfflineAlertState(node.id, false);
       }
       continue;

@@ -74,6 +74,12 @@ function getNodeStatusMeta(
         dotCls: 'bg-amber-500',
         textCls: 'text-amber-700 dark:text-amber-400',
       };
+    case 'disabled':
+      return {
+        label: pick('Nonaktif', 'Disabled'),
+        dotCls: 'bg-zinc-400',
+        textCls: 'text-zinc-500 dark:text-zinc-400',
+      };
     case 'offline':
       return {
         label: 'Offline',

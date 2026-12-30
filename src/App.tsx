@@ -783,7 +783,9 @@ export default function App() {
       sum + (n.metrics?.containers?.filter((c) => c.status === 'running').length ?? 0),
     0
   );
-  const onlineNodes = clusterNodes.filter((n) => n.status !== 'offline').length;
+  const onlineNodes = clusterNodes.filter(
+    (n) => !n.disabled && n.status !== 'offline' && n.status !== 'disabled'
+  ).length;
   const totalNodes = clusterNodes.length > 0 ? clusterNodes.length : 1;
   const uptimeUpCount = uptimeMonitors.filter(
     (m) => m.status === 'up' || m.status === 'degraded'
