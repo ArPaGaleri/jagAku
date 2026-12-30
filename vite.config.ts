@@ -38,7 +38,7 @@ export default defineConfig(() => {
           description:
             'Personal Cloud OS untuk manajemen Docker, transfer berkas, dan monitoring multi-server.',
           theme_color: '#F5C518',
-          background_color: '#FAF9F6',
+          background_color: '#111215',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',

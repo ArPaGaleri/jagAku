@@ -535,6 +535,20 @@ export interface TerminalSecurityConfig {
 export type ServerNodeStatus = 'online' | 'warning' | 'critical' | 'offline' | 'disabled';
 export type TelemetryRange = '1m' | '5m' | '15m' | '1h';
 
+export type NodeAgentScriptStatus =
+  | 'up_to_date'
+  | 'update_available'
+  | 'awaiting_agent'
+  | 'builtin'
+  | 'pull_mode';
+
+export interface NodeAgentScriptInfo {
+  reportedVersion: string | null;
+  latestVersion: string;
+  needsUpdate: boolean;
+  status: NodeAgentScriptStatus;
+}
+
 export interface ServerNodeSummary {
   id: string;
   name: string;
@@ -554,6 +568,7 @@ export interface ServerNodeSummary {
   activeAlerts: string[];
   recentCommands?: RemoteCommandItem[];
   toolsSnapshot?: ServerToolsSnapshot;
+  agentInfo?: NodeAgentScriptInfo;
 }
 
 export interface GlobalAlertThresholds {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# jagaku-agent v2.7 (hardened runtime dir, hidden auth header, clean PTY env)
+# jagaku-agent v2.8 (hardened runtime dir, hidden auth header, clean PTY env, agent version telemetry)
+AGENT_VERSION="2.8"
 umask 077
 export LC_ALL=C
 export LANG=C
@@ -96,6 +97,7 @@ while true; do
   BUILT_PY=0
   if command -v python3 >/dev/null 2>&1; then
     M_NODE_ID="$NODE_ID" \
+    M_AGENT_VERSION="$AGENT_VERSION" \
     M_STATE="$STATE_FILE" \
     M_AUTH_OFF="$AUTH_OFF_FILE" \
     M_UPDATES="$UPDATES_FILE" \
@@ -111,6 +113,7 @@ while true; do
 import datetime, glob, ipaddress, json, os, re, shutil, socket, subprocess, time
 
 node_id = os.environ.get("M_NODE_ID", "node")
+agent_ver = os.environ.get("M_AGENT_VERSION", "2.8").strip() or "2.8"
 state_file = os.environ["M_STATE"]
 auth_off_file = os.environ["M_AUTH_OFF"]
 updates_file = os.environ["M_UPDATES"]
@@ -2036,6 +2039,7 @@ except Exception:
   pass
 
 payload = {
+  "agentVersion": agent_ver,
   "hostname": socket.gethostname() or node_id,
   "platform": platform_name,
   "arch": arch,
@@ -2108,8 +2112,8 @@ PYEOF
     UPTIME=$(LC_ALL=C awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
     CORES=$(nproc 2>/dev/null || echo 1)
     read -r L1 L5 L15 _ < /proc/loadavg 2>/dev/null || { L1="0.0"; L5="0.0"; L15="0.0"; }
-    printf '{"hostname":"%s","localIp":"%s","platform":"%s","kernel":"%s","arch":"%s","cpuModel":"%s","cpuPercent":%s,"cpuCores":%s,"loadAvg":[%s,%s,%s],"memoryTotalBytes":%s,"memoryUsedBytes":%s,"storageTotalBytes":%s,"storageUsedBytes":%s,"uptimeSeconds":%s}' \
-      "$HOST" "$LOCAL_IP" "$OS_PLAT" "$KERNEL" "$ARCH" "$CPU_MOD" "$CPU_PCT" "$CORES" "$L1" "$L5" "$L15" "$MEM_TOTAL" "$MEM_USED" "$DISK_TOTAL" "$DISK_USED" "$UPTIME" > "$PAYLOAD_FILE"
+    printf '{"agentVersion":"%s","hostname":"%s","localIp":"%s","platform":"%s","kernel":"%s","arch":"%s","cpuModel":"%s","cpuPercent":%s,"cpuCores":%s,"loadAvg":[%s,%s,%s],"memoryTotalBytes":%s,"memoryUsedBytes":%s,"storageTotalBytes":%s,"storageUsedBytes":%s,"uptimeSeconds":%s}' \
+      "$AGENT_VERSION" "$HOST" "$LOCAL_IP" "$OS_PLAT" "$KERNEL" "$ARCH" "$CPU_MOD" "$CPU_PCT" "$CORES" "$L1" "$L5" "$L15" "$MEM_TOTAL" "$MEM_USED" "$DISK_TOTAL" "$DISK_USED" "$UPTIME" > "$PAYLOAD_FILE"
   fi
 
   RESP=""

@@ -112,16 +112,29 @@ a {
   flex-shrink: 0;
 }
 
-.brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background-color: var(--accent);
-  color: var(--accent-ink);
-  border: 2px solid var(--border-strong);
+.brand-mark-wrap {
+  width: 34px;
+  height: 34px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-mark-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.brand-accent {
+  color: var(--accent);
+}
+
+.footer-brand-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .nav-links {

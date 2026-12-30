@@ -8,7 +8,7 @@ const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 
 const HOST = (process.env.LANDING_HOST || '0.0.0.0').trim();
-const PORT = Number(process.env.LANDING_PORT || process.env.PORT || 3100);
+const PORT = Number(process.env.LANDING_PORT || 3100);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

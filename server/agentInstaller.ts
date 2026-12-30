@@ -7,12 +7,41 @@ const __dirname = path.dirname(__filename);
 const AGENT_SCRIPT_PATH = path.join(__dirname, 'jagaku-agent.sh');
 
 let cachedAgentScript: string | null = null;
+let cachedAgentVersion: string | null = null;
+
+function parseAgentVersionFromScript(scriptContent: string): string {
+  const varMatch = scriptContent.match(/^AGENT_VERSION=["']?([0-9]+(?:\.[0-9]+)*)["']?/m);
+  if (varMatch?.[1]) return varMatch[1];
+  const commentMatch = scriptContent.match(/^#\s*jagaku-agent\s+v([0-9]+(?:\.[0-9]+)*)/m);
+  if (commentMatch?.[1]) return commentMatch[1];
+  return '2.8';
+}
 
 export async function readAgentScript(): Promise<string> {
   if (cachedAgentScript) return cachedAgentScript;
   const content = await fs.readFile(AGENT_SCRIPT_PATH, 'utf8');
   cachedAgentScript = content;
+  cachedAgentVersion = parseAgentVersionFromScript(content);
   return content;
+}
+
+export async function getLatestAgentVersion(): Promise<string> {
+  if (cachedAgentVersion) return cachedAgentVersion;
+  await readAgentScript();
+  return cachedAgentVersion ?? '2.8';
+}
+
+export function compareAgentVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va < vb) return -1;
+    if (va > vb) return 1;
+  }
+  return 0;
 }
 
 function sanitizeHubUrl(raw: string): string {

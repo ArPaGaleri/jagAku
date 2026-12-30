@@ -24,6 +24,7 @@ import type {
   NginxConfigScope,
   NginxDiscoveredDir,
   NginxTestResult,
+  NodeAgentScriptInfo,
   NodeThresholds,
   ProcessDefenseResponse,
   ProcessItem,
@@ -38,6 +39,7 @@ import type {
   TelemetryRange,
   TemperatureSensor,
 } from '../src/types/system.ts';
+import { compareAgentVersions, getLatestAgentVersion } from './agentInstaller.ts';
 import { formatDockerUptime, resolveLocalIps } from '../src/utils/format.ts';
 import {
   collectSystemMetrics,
@@ -198,6 +200,7 @@ interface RuntimeNodeState {
   history: TelemetryPoint[];
   lastSeenAt: number | null;
   lastError: string | null;
+  agentVersion?: string;
   toolsSnapshot?: ServerToolsSnapshot;
   listeningPorts?: ListeningPortInfo[];
   listeningPortsCheckedAt?: string;
@@ -1356,6 +1359,7 @@ function recordNodeSample(
   toolsSnapshot?: ServerToolsSnapshot,
   listeningPorts?: ListeningPortInfo[],
   extra?: {
+    agentVersion?: string;
     activeSessions?: Array<{ user: string; tty: string; sourceIp: string; loginTime: string }>;
     socketConnections?: RawSocketEntry[];
     totalSockets?: number;
@@ -1394,6 +1398,9 @@ function recordNodeSample(
   state.metrics = metrics;
   state.lastSeenAt = Date.now();
   state.lastError = null;
+  if (extra?.agentVersion !== undefined) {
+    state.agentVersion = extra.agentVersion;
+  }
   if (toolsSnapshot !== undefined) {
     state.toolsSnapshot = toolsSnapshot;
   }
@@ -1552,6 +1559,8 @@ export async function listClusterNodes(
   const localHistory = getTelemetryHistory(range);
 
   const localDisabled = Boolean(config.localDisabled);
+  const latestAgentVer = await getLatestAgentVersion();
+
   const localDraft: ServerNodeSummary = {
     id: 'local-node',
     name: config.localName,
@@ -1568,6 +1577,12 @@ export async function listClusterNodes(
     thresholds: config.localThresholds,
     activeAlerts: [],
     recentCommands: getNodeRecentCommands('local-node'),
+    agentInfo: {
+      reportedVersion: null,
+      latestVersion: latestAgentVer,
+      needsUpdate: false,
+      status: 'builtin',
+    },
   };
   if (!localDisabled) {
     const localEffective = await getEffectiveThresholdsForNode(localDraft);
@@ -1624,6 +1639,42 @@ export async function listClusterNodes(
           ...(hasSecurityData && remoteSecurity ? { security: remoteSecurity } : {}),
         }
       : null;
+
+    let agentInfo: NodeAgentScriptInfo;
+    if (node.mode === 'pull') {
+      agentInfo = {
+        reportedVersion: state?.agentVersion ?? null,
+        latestVersion: latestAgentVer,
+        needsUpdate: false,
+        status: 'pull_mode',
+      };
+    } else if (state?.agentVersion) {
+      const isLegacy = state.agentVersion === 'legacy';
+      const cleanVer = isLegacy ? '2.7' : state.agentVersion.replace(/^v/i, '');
+      const cmp = isLegacy ? -1 : compareAgentVersions(cleanVer, latestAgentVer);
+      const needsUpdate = cmp < 0;
+      agentInfo = {
+        reportedVersion: cleanVer,
+        latestVersion: latestAgentVer,
+        needsUpdate,
+        status: needsUpdate ? 'update_available' : 'up_to_date',
+      };
+    } else if (state?.lastSeenAt) {
+      agentInfo = {
+        reportedVersion: '2.7',
+        latestVersion: latestAgentVer,
+        needsUpdate: true,
+        status: 'update_available',
+      };
+    } else {
+      agentInfo = {
+        reportedVersion: null,
+        latestVersion: latestAgentVer,
+        needsUpdate: false,
+        status: 'awaiting_agent',
+      };
+    }
+
     const draft: ServerNodeSummary = {
       id: node.id,
       name: node.name,
@@ -1642,6 +1693,7 @@ export async function listClusterNodes(
       thresholds: node.thresholds,
       activeAlerts: [],
       recentCommands: getNodeRecentCommands(node.id),
+      agentInfo,
     };
     if (!isDisabled) {
       const eff = await getEffectiveThresholdsForNode(draft);
@@ -2234,7 +2286,15 @@ export async function ingestRemoteNodeMetrics(
     typeof payload.totalSockets === 'number' && Number.isFinite(payload.totalSockets)
       ? Math.max(0, Math.round(payload.totalSockets))
       : undefined;
+  const incomingAgentVer =
+    typeof payload.agentVersion === 'string' && payload.agentVersion.trim()
+      ? payload.agentVersion.trim().slice(0, 32)
+      : prevState?.agentVersion && prevState.agentVersion !== 'legacy'
+      ? prevState.agentVersion
+      : 'legacy';
+
   recordNodeSample(node.id, metrics, toolsSnapshot, listeningPorts, {
+    agentVersion: incomingAgentVer,
     activeSessions,
     socketConnections,
     totalSockets,

@@ -2015,6 +2015,17 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                                   : node.thresholds.notificationsEnabled === false
                                   ? ' · Notif Nonaktif'
                                   : ''}
+                                {node.mode === 'push' && node.agentInfo?.needsUpdate ? (
+                                  <span className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-400/60">
+                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                    Update Script (v{node.agentInfo.latestVersion})
+                                  </span>
+                                ) : node.mode === 'push' && node.agentInfo?.status === 'up_to_date' ? (
+                                  <span className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-400/60">
+                                    <ShieldCheck className="w-2.5 h-2.5" />
+                                    v{node.agentInfo.reportedVersion || node.agentInfo.latestVersion}
+                                  </span>
+                                ) : null}
                               </p>
                               <p
                                 className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300 mt-0.5 flex items-center gap-1"
@@ -2321,6 +2332,82 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                         </div>
                       )}
 
+                      {/* Info Status Script Agent */}
+                      {node.mode === 'push' && node.agentInfo && (
+                        <div className="mt-3">
+                          {node.agentInfo.needsUpdate ? (
+                            <div className="p-2.5 rounded-xl bg-amber-500/10 dark:bg-amber-950/40 border border-amber-500/50 dark:border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs flex items-center justify-between gap-2.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-bold text-amber-950 dark:text-amber-100">
+                                      {pick('Script Agent Perlu Diupdate', 'Agent Script Needs Update')}
+                                    </span>
+                                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded font-bold bg-amber-200 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                                      v{node.agentInfo.reportedVersion ? node.agentInfo.reportedVersion : '2.7'} → v{node.agentInfo.latestVersion}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5 truncate">
+                                    {pick(
+                                      'Pembaruan script agent tersedia untuk keamanan & relay fitur.',
+                                      'New agent script available with security & telemetry updates.'
+                                    )}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenAgentScript(node)}
+                                className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-[#F5C518] hover:bg-[#e6b810] text-zinc-950 shrink-0 border border-zinc-900 dark:border-zinc-700 shadow-xs transition-colors flex items-center gap-1"
+                                title={pick('Buka panduan & perintah update script', 'Open script update command')}
+                              >
+                                <RotateCw className="w-3 h-3" />
+                                <span>{pick('Update Script', 'Update')}</span>
+                              </button>
+                            </div>
+                          ) : node.agentInfo.status === 'up_to_date' ? (
+                            <div className="px-3 py-1.5 rounded-xl bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/30 dark:border-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                <span className="font-semibold text-[11px]">
+                                  {pick('Script Agent Versi Terbaru', 'Agent Script Up-to-Date')}
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                                  v{node.agentInfo.reportedVersion || node.agentInfo.latestVersion}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenAgentScript(node)}
+                                className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0"
+                              >
+                                {pick('Lihat Script', 'View Script')}
+                              </button>
+                            </div>
+                          ) : node.agentInfo.status === 'awaiting_agent' ? (
+                            <div className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 text-xs flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
+                                <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                                <span className="truncate">
+                                  {pick('Menunggu agen pertama kali', 'Awaiting first agent contact')}
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-bold">
+                                  v{node.agentInfo.latestVersion}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenAgentScript(node)}
+                                className="text-[11px] font-bold text-[#D99B00] dark:text-[#F5C518] hover:underline shrink-0"
+                              >
+                                {pick('Salin Script', 'Copy Script')}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      )}
+
                       {node.activeAlerts.length > 0 && (
                         <div className="mt-3 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-900 text-xs font-bold text-red-700 dark:text-red-300 flex items-start gap-2">
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2513,11 +2600,26 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                             type="button"
                             disabled={fetchingScriptToken}
                             onClick={() => void handleOpenAgentScript(node)}
-                            className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap text-[#D99B00] dark:text-[#F5C518] disabled:opacity-50"
-                            title="Buka Skrip Setup Agent"
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap disabled:opacity-50 transition-colors ${
+                              node.agentInfo?.needsUpdate
+                                ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border-2 border-amber-500 shadow-xs'
+                                : 'neo-btn-secondary text-[#D99B00] dark:text-[#F5C518]'
+                            }`}
+                            title={
+                              node.agentInfo?.needsUpdate
+                                ? `Script agent perlu diupdate: v${node.agentInfo.reportedVersion || '2.7'} → v${node.agentInfo.latestVersion}`
+                                : 'Buka Skrip Setup Agent'
+                            }
                           >
                             <KeyRound className="w-3.5 h-3.5" />
-                            <span>Skrip Agent</span>
+                            <span>
+                              {node.agentInfo?.needsUpdate
+                                ? pick('Update Skrip Agent', 'Update Agent Script')
+                                : pick('Skrip Agent', 'Agent Script')}
+                            </span>
+                            {node.agentInfo?.needsUpdate && (
+                              <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                            )}
                           </button>
                         )}
                         <button
@@ -6913,6 +7015,28 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                     ? 'Server Push Agent mengirim metrik secara berkala ke Hub menggunakan token rahasia. Jika Anda lupa cara setup agen di server remote, jalankan ulang skrip instalasi bash push agent (putar token jika token lama hilang).'
                     : 'Server Pull Agent ditarik datanya oleh Hub secara periodik melalui URL endpoint HTTP/HTTPS.'}
                 </p>
+                {editingNode.mode === 'push' && editingNode.agentInfo && (
+                  <div className="flex items-center gap-2 pt-1 flex-wrap">
+                    <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-300">
+                      Status Skrip Agent:
+                    </span>
+                    {editingNode.agentInfo.needsUpdate ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-400">
+                        <AlertTriangle className="w-3 h-3" />
+                        Perlu Update (v{editingNode.agentInfo.reportedVersion || '2.7'} → v{editingNode.agentInfo.latestVersion})
+                      </span>
+                    ) : editingNode.agentInfo.status === 'up_to_date' ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-400">
+                        <ShieldCheck className="w-3 h-3" />
+                        Terbaru (v{editingNode.agentInfo.reportedVersion || editingNode.agentInfo.latestVersion})
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+                        Menunggu Agent (v{editingNode.agentInfo.latestVersion})
+                      </span>
+                    )}
+                  </div>
+                )}
                 {editingNode.mode === 'push' && (
                   <button
                     type="button"

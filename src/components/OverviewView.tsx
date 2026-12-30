@@ -374,9 +374,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <p className="font-display text-sm font-extrabold text-zinc-950 dark:text-zinc-50 truncate">
                       {node.name}
                     </p>
-                    <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                      {node.region} · {node.mode === 'local' ? pick('Host Lokal', 'Local Host') : node.mode.toUpperCase()}
-                      {getPrimaryLocalIp(m) ? ` · ${getPrimaryLocalIp(m)}` : ''}
+                    <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1 flex-wrap">
+                      <span>
+                        {node.region} · {node.mode === 'local' ? pick('Host Lokal', 'Local Host') : node.mode.toUpperCase()}
+                        {getPrimaryLocalIp(m) ? ` · ${getPrimaryLocalIp(m)}` : ''}
+                      </span>
+                      {node.mode === 'push' && node.agentInfo?.needsUpdate && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-400/50">
+                          Update Script
+                        </span>
+                      )}
                     </p>
                   </div>
                   <span className={`text-xs font-bold whitespace-nowrap shrink-0 ${statusColor}`}>

@@ -19,6 +19,11 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#F5C518" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -26,13 +31,15 @@
     <header class="topbar">
       <div class="container topbar-inner">
         <a href="#top" class="brand-wordmark">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              <path d="M9 12l2 2 4-4" />
+          <span class="brand-mark-wrap" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 64 64" fill="none">
+              <rect x="7" y="7" width="53" height="53" rx="14" fill="#18181b" />
+              <rect x="3" y="3" width="53" height="53" rx="14" fill="#F5C518" stroke="#18181b" stroke-width="3.5" />
+              <path d="M29.5 12.5L43 17.8V29.2C43 37.8 37.2 44.3 29.5 47.5C21.8 44.3 16 37.8 16 29.2V17.8L29.5 12.5Z" fill="#18181b" />
+              <path d="M20.5 30H24.2L26.8 23.2L31.4 36.2L34.1 28.4L36.2 30H38.5" stroke="#F5C518" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </span>
-          <span>jagAku</span>
+          <span>jag<span class="brand-accent">Aku</span></span>
         </a>
 
         <nav class="nav-links" aria-label="Navigasi Utama">
@@ -393,9 +400,14 @@
     <!-- Quiet Footer -->
     <footer class="footer">
       <div class="container footer-inner">
-        <div>
-          <strong style="color: var(--text)">jagAku</strong> — Self-Hosted Personal Cloud OS &amp;
-          Multi-Server Monitor (Lisensi MIT)
+        <div class="footer-brand-row">
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true" style="flex-shrink: 0;">
+            <rect x="7" y="7" width="53" height="53" rx="14" fill="#18181b" />
+            <rect x="3" y="3" width="53" height="53" rx="14" fill="#F5C518" stroke="#18181b" stroke-width="3.5" />
+            <path d="M29.5 12.5L43 17.8V29.2C43 37.8 37.2 44.3 29.5 47.5C21.8 44.3 16 37.8 16 29.2V17.8L29.5 12.5Z" fill="#18181b" />
+            <path d="M20.5 30H24.2L26.8 23.2L31.4 36.2L34.1 28.4L36.2 30H38.5" stroke="#F5C518" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span><strong style="color: var(--text)">jag<span class="brand-accent">Aku</span></strong> — Self-Hosted Personal Cloud OS &amp; Multi-Server Monitor (Lisensi MIT)</span>
         </div>
 
         <div class="footer-actions">
