@@ -73,6 +73,7 @@ export interface ProcessItem {
   name: string;
   state: string;
   memoryMb: number;
+  cpuPercent?: number;
   threads: number;
 }
 
@@ -302,12 +303,35 @@ export interface SshFailedAttemptStat {
   lastSeenAt?: string;
 }
 
+export interface ServiceIpAccessStat {
+  ip: string;
+  source: 'nginx' | 'pm2';
+  service?: string;
+  count: number;
+  recentCount: number;
+  burstCount: number;
+  errorCount: number;
+  suspiciousCount: number;
+  activeMinutes15m?: number;
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+  attackReasons?: string[];
+  proxyOrigin?: 'cloudflare' | 'tailscale';
+  flagged: boolean;
+  lastSeenAt?: string;
+}
+
 export interface SecuritySnapshot {
   listeningPorts: ListeningPortInfo[];
   failedSsh24hCount: number;
   failedSsh15mCount: number;
   bruteForceDetected: boolean;
   topFailedIps: SshFailedAttemptStat[];
+  nginxAccess15mCount?: number;
+  pm2Access15mCount?: number;
+  serviceAttackDetected?: boolean;
+  topServiceAccessIps?: ServiceIpAccessStat[];
   checkedAt?: string;
 }
 
@@ -508,8 +532,22 @@ export interface TerminalSecurityConfig {
   commandGuardEnabled: boolean;
 }
 
-export type ServerNodeStatus = 'online' | 'warning' | 'critical' | 'offline';
+export type ServerNodeStatus = 'online' | 'warning' | 'critical' | 'offline' | 'disabled';
 export type TelemetryRange = '1m' | '5m' | '15m' | '1h';
+
+export type NodeAgentScriptStatus =
+  | 'up_to_date'
+  | 'update_available'
+  | 'awaiting_agent'
+  | 'builtin'
+  | 'pull_mode';
+
+export interface NodeAgentScriptInfo {
+  reportedVersion: string | null;
+  latestVersion: string;
+  needsUpdate: boolean;
+  status: NodeAgentScriptStatus;
+}
 
 export interface ServerNodeSummary {
   id: string;
@@ -520,6 +558,7 @@ export interface ServerNodeSummary {
   hasToken: boolean;
   tokenPreview?: string;
   isLocal: boolean;
+  disabled?: boolean;
   status: ServerNodeStatus;
   lastSeenAt: string | null;
   lastError?: string | null;
@@ -529,6 +568,7 @@ export interface ServerNodeSummary {
   activeAlerts: string[];
   recentCommands?: RemoteCommandItem[];
   toolsSnapshot?: ServerToolsSnapshot;
+  agentInfo?: NodeAgentScriptInfo;
 }
 
 export interface GlobalAlertThresholds {
@@ -547,6 +587,22 @@ export interface GlobalAlertThresholds {
   consecutiveChecks: number;
 }
 
+export interface MaintenanceModeConfig {
+  active: boolean;
+  until: string | null;
+  reason?: string;
+  startedAt?: string;
+}
+
+export interface TelegramDigestConfig {
+  enabled: boolean;
+  frequency: 'daily' | 'weekly';
+  timeHHMM: string;
+  dayOfWeek: number; // 0 = Minggu ... 6 = Sabtu
+  lastSentKey?: string;
+  lastSentAt?: string;
+}
+
 export interface TelegramAlertConfigDTO {
   enabled: boolean;
   hasBotToken: boolean;
@@ -556,6 +612,8 @@ export interface TelegramAlertConfigDTO {
   messageThreadId?: string;
   timezone?: string;
   globalThresholds: GlobalAlertThresholds;
+  maintenance?: MaintenanceModeConfig;
+  digest?: TelegramDigestConfig;
 }
 
 export interface AlertEvent {
@@ -579,6 +637,9 @@ export interface AlertEvent {
     | 'domain_expiry'
     | 'ssl'
     | 'security'
+    | 'service_attack'
+    | 'network'
+    | 'process'
     | 'latency'
     | 'container'
     | 'test';
@@ -676,3 +737,220 @@ export interface AuditLogItem {
   sourceIp?: string;
   timestamp: string;
 }
+
+export interface TotpStatusDTO {
+  enabled: boolean;
+  enabledAt?: string;
+  remainingRecoveryCodes: number;
+  hasPendingSetup?: boolean;
+}
+
+export interface FirewallRuleInfo {
+  num: number;
+  to: string;
+  action: string;
+  from: string;
+  ipv6?: boolean;
+}
+
+export interface Fail2banJailInfo {
+  name: string;
+  currentlyFailed: number;
+  totalFailed: number;
+  currentlyBanned: number;
+  totalBanned: number;
+  bannedIps: string[];
+}
+
+export interface FirewallStatusSnapshot {
+  ufw: {
+    available: boolean;
+    active: boolean;
+    rules: FirewallRuleInfo[];
+    error?: string;
+  };
+  fail2ban: {
+    available: boolean;
+    jails: Fail2banJailInfo[];
+    error?: string;
+  };
+  blockedIps: string[];
+  checkedAt: string;
+}
+
+export type IncidentSeverity = 'critical' | 'high' | 'medium' | 'info';
+export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
+export type IncidentCategory =
+  | 'access'
+  | 'security'
+  | 'system'
+  | 'network'
+  | 'container'
+  | 'availability';
+
+export interface IncidentItem {
+  id: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  category: IncidentCategory;
+  title: string;
+  detail: string;
+  nodeId: string;
+  nodeName: string;
+  nodeRole: 'hub' | 'agent' | 'domain';
+  sourceTag: string;
+  sourceIp?: string;
+  username?: string;
+  telegramDelivered: boolean;
+  createdAt: string;
+  updatedAt: string;
+  acknowledgedAt?: string;
+  acknowledgedBy?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+}
+
+export interface IncidentCounts {
+  total: number;
+  open: number;
+  acknowledged: number;
+  resolved: number;
+  critical: number;
+  high: number;
+  medium: number;
+  info: number;
+}
+
+export interface IncidentsResponse {
+  incidents: IncidentItem[];
+  counts: IncidentCounts;
+  nodes: Array<{ id: string; name: string; role: 'hub' | 'agent' | 'domain' }>;
+}
+
+export interface ActiveTerminalSession {
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  user: string;
+  tty: string;
+  sourceIp: string;
+  loginTime: string;
+}
+
+export interface AuthAuditNodeSummary {
+  id: string;
+  name: string;
+  isHub: boolean;
+  online: boolean;
+  sessionCount: number;
+}
+
+export interface AuthAuditResponse {
+  sessions: ActiveTerminalSession[];
+  timeline: AuditLogItem[];
+  nodes: AuthAuditNodeSummary[];
+  checkedAt: string;
+}
+
+export interface SocketConnectionItem {
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  proto: 'TCP' | 'UDP';
+  state: string;
+  localAddress: string;
+  remoteAddress: string;
+  remoteIp: string;
+  process: string;
+}
+
+export interface HighVolumeSocketIp {
+  nodeId: string;
+  nodeName: string;
+  ip: string;
+  connections: number;
+  watched: boolean;
+}
+
+export interface WatchedIpEntry {
+  ip: string;
+  note?: string;
+  addedAt: string;
+}
+
+export interface NetworkDefenseNodeSummary {
+  id: string;
+  name: string;
+  isHub: boolean;
+  online: boolean;
+  socketCount: number;
+  rxRateKbps: number;
+  txRateKbps: number;
+}
+
+export interface NetworkDefenseResponse {
+  totalSockets: number;
+  totalRxKbps: number;
+  totalTxKbps: number;
+  watchlist: WatchedIpEntry[];
+  highVolumeIps: HighVolumeSocketIp[];
+  sockets: SocketConnectionItem[];
+  nodes: NetworkDefenseNodeSummary[];
+  checkedAt: string;
+}
+
+export interface DatabaseServiceStatus {
+  mysql: 'running' | 'down';
+  postgresql: 'running' | 'down';
+}
+
+export interface ProcessWatchRule {
+  id: string;
+  label: string;
+  type: 'systemd' | 'keyword';
+  pattern: string;
+  nodeId: string;
+  createdAt: string;
+}
+
+export interface ProcessWatchStatusItem {
+  ruleId: string;
+  label: string;
+  type: 'systemd' | 'keyword';
+  pattern: string;
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  healthy: boolean;
+  matchedCount: number;
+  detail: string;
+}
+
+export interface ClusterProcessConsumer {
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  pid: number;
+  name: string;
+  cpuPercent: number;
+  memoryMb: number;
+}
+
+export interface ProcessDefenseNodeSummary {
+  id: string;
+  name: string;
+  isHub: boolean;
+  online: boolean;
+  watchedCount: number;
+  databases: DatabaseServiceStatus;
+}
+
+export interface ProcessDefenseResponse {
+  nodes: ProcessDefenseNodeSummary[];
+  watches: ProcessWatchRule[];
+  watchStatuses: ProcessWatchStatusItem[];
+  topCpu: ClusterProcessConsumer[];
+  topMemory: ClusterProcessConsumer[];
+  checkedAt: string;
+}
+

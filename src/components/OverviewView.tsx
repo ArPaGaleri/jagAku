@@ -332,41 +332,58 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {[...clusterNodes]
-            .sort((a, b) => a.name.localeCompare(b.name, 'id', { numeric: true, sensitivity: 'base' }))
+            .sort((a, b) => {
+              const aDisabled = Boolean(a.disabled || a.status === 'disabled');
+              const bDisabled = Boolean(b.disabled || b.status === 'disabled');
+              if (aDisabled !== bDisabled) return aDisabled ? 1 : -1;
+              return a.name.localeCompare(b.name, 'id', { numeric: true, sensitivity: 'base' });
+            })
             .map((node) => {
             const m = node.metrics;
-            const statusText =
-              node.status === 'critical'
-                ? pick('Melebihi Batas', 'Critical')
-                : node.status === 'warning'
-                ? pick('Mendekati Limit', 'Warning')
-                : node.status === 'offline'
-                ? 'Offline'
-                : 'Online';
-            const statusColor =
-              node.status === 'critical'
-                ? 'text-red-600 dark:text-red-400'
-                : node.status === 'warning'
-                ? 'text-amber-700 dark:text-amber-400'
-                : node.status === 'offline'
-                ? 'text-zinc-500 dark:text-zinc-400'
-                : 'text-emerald-700 dark:text-emerald-400';
+            const isDisabled = Boolean(node.disabled || node.status === 'disabled');
+            const statusText = isDisabled
+              ? pick('Nonaktif', 'Disabled')
+              : node.status === 'critical'
+              ? pick('Melebihi Batas', 'Critical')
+              : node.status === 'warning'
+              ? pick('Mendekati Limit', 'Warning')
+              : node.status === 'offline'
+              ? 'Offline'
+              : 'Online';
+            const statusColor = isDisabled
+              ? 'text-zinc-500 dark:text-zinc-400'
+              : node.status === 'critical'
+              ? 'text-red-600 dark:text-red-400'
+              : node.status === 'warning'
+              ? 'text-amber-700 dark:text-amber-400'
+              : node.status === 'offline'
+              ? 'text-zinc-500 dark:text-zinc-400'
+              : 'text-emerald-700 dark:text-emerald-400';
 
             return (
               <button
                 key={node.id}
                 type="button"
                 onClick={() => onOpenMonitorSubTab('cluster')}
-                className="neo-card text-left rounded-2xl p-4 transition-transform hover:-translate-y-0.5"
+                className={`neo-card text-left rounded-2xl p-4 transition-transform hover:-translate-y-0.5 ${
+                  isDisabled ? 'opacity-65' : ''
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="font-display text-sm font-extrabold text-zinc-950 dark:text-zinc-50 truncate">
                       {node.name}
                     </p>
-                    <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
-                      {node.region} · {node.mode === 'local' ? pick('Host Lokal', 'Local Host') : node.mode.toUpperCase()}
-                      {getPrimaryLocalIp(m) ? ` · ${getPrimaryLocalIp(m)}` : ''}
+                    <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1 flex-wrap">
+                      <span>
+                        {node.region} · {node.mode === 'local' ? pick('Host Lokal', 'Local Host') : node.mode.toUpperCase()}
+                        {getPrimaryLocalIp(m) ? ` · ${getPrimaryLocalIp(m)}` : ''}
+                      </span>
+                      {node.mode === 'push' && node.agentInfo?.needsUpdate && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-400/50">
+                          Update Script
+                        </span>
+                      )}
                     </p>
                   </div>
                   <span className={`text-xs font-bold whitespace-nowrap shrink-0 ${statusColor}`}>

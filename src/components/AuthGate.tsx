@@ -29,6 +29,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [heroErr, setHeroErr] = useState(false);
+  const [totpChallengeToken, setTotpChallengeToken] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [useRecovery, setUseRecovery] = useState(false);
 
   const isSetup = !initialized;
 
@@ -53,14 +56,50 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     setSubmitting(true);
     try {
+      if (totpChallengeToken) {
+        const res = await fetch('/api/auth/verify-totp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            challengeToken: totpChallengeToken,
+            code: totpCode.trim(),
+          }),
+        });
+        const body = (await res.json()) as {
+          token?: string;
+          username?: string;
+          error?: string;
+        };
+        if (!res.ok || !body.token) {
+          throw new Error(body.error ?? pick('Kode 2FA tidak valid', 'Invalid 2FA code'));
+        }
+        onAuthenticated(body.token, body.username ?? username.trim(), rememberMe);
+        return;
+      }
+
       const endpoint = isSetup ? '/api/auth/setup' : '/api/auth/login';
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({ username: username.trim(), password, rememberMe }),
       });
-      const body = (await res.json()) as { token?: string; username?: string; error?: string };
-      if (!res.ok || !body.token) {
+      const body = (await res.json()) as {
+        token?: string;
+        username?: string;
+        requiresTotp?: boolean;
+        challengeToken?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.error ?? pick('Autentikasi gagal', 'Authentication failed'));
+      }
+      if (body.requiresTotp && body.challengeToken) {
+        setTotpChallengeToken(body.challengeToken);
+        setTotpCode('');
+        setUseRecovery(false);
+        return;
+      }
+      if (!body.token) {
         throw new Error(body.error ?? pick('Autentikasi gagal', 'Authentication failed'));
       }
       onAuthenticated(body.token, body.username ?? username.trim(), rememberMe);
@@ -72,28 +111,32 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen jagaku-canvas flex flex-col justify-between p-4 sm:p-8 text-zinc-900 dark:text-zinc-100">
-      <div className="max-w-4xl w-full mx-auto flex items-center justify-between gap-2">
-        <BrandLogo size="md" />
-        <div className="flex items-center gap-2">
-          <PWAInstallButton compact />
+    <div className="min-h-screen jagaku-canvas overflow-x-clip flex flex-col justify-between p-4 sm:p-8 text-zinc-900 dark:text-zinc-100">
+      <div className="max-w-4xl w-full mx-auto flex items-center justify-between gap-2 min-w-0">
+        <BrandLogo size="md" compactMobile />
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="hidden sm:inline-flex">
+            <PWAInstallButton compact />
+          </div>
           <button
             type="button"
             onClick={toggleLang}
             title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
             aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
-            className="neo-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold"
+            className="neo-btn-secondary inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
           >
-            <Languages className="w-3.5 h-3.5" />
+            <Languages className="hidden sm:inline w-3.5 h-3.5" />
             <span>{lang.toUpperCase()}</span>
           </button>
           <button
             type="button"
             onClick={onToggleDarkMode}
-            className="neo-btn-secondary inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold"
+            title={darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
+            aria-label={darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
+            className="neo-btn-secondary inline-flex items-center justify-center sm:gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0"
           >
-            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>
+            {darkMode ? <Sun className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Moon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+            <span className="hidden sm:inline">
               {darkMode ? pick('Mode Terang', 'Light Mode') : pick('Mode Gelap', 'Dark Mode')}
             </span>
           </button>
@@ -181,83 +224,151 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             )}
 
             <form onSubmit={handleSubmit} className="mt-6 space-y-4 text-xs">
-              <div>
-                <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
-                  Username
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoComplete="username"
-                  disabled={envConfigured}
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 font-mono shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518] disabled:opacity-60"
-                />
-              </div>
+              {totpChallengeToken ? (
+                <>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                    {useRecovery
+                      ? pick(
+                          'Masukkan salah satu kode pemulihan 2FA sekali pakai Anda (format XXXX-XXXX).',
+                          'Enter one of your one-time 2FA recovery codes (format XXXX-XXXX).'
+                        )
+                      : pick(
+                          'Masukkan kode 6 digit dari aplikasi Authenticator Anda untuk menyelesaikan login.',
+                          'Enter the 6-digit code from your Authenticator app to finish signing in.'
+                        )}
+                  </div>
+                  <div>
+                    <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
+                      {useRecovery
+                        ? pick('Kode Pemulihan 2FA', '2FA Recovery Code')
+                        : pick('Kode Authenticator (6 Digit)', 'Authenticator Code (6 Digits)')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      inputMode={useRecovery ? 'text' : 'numeric'}
+                      autoComplete="one-time-code"
+                      value={totpCode}
+                      onChange={(e) =>
+                        setTotpCode(
+                          useRecovery
+                            ? e.target.value.toUpperCase()
+                            : e.target.value.replace(/\D/g, '').slice(0, 6)
+                        )
+                      }
+                      placeholder={useRecovery ? 'XXXX-XXXX' : '123456'}
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 font-mono text-center text-base tracking-[0.25em] font-extrabold shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseRecovery((prev) => !prev);
+                        setTotpCode('');
+                        setErrorMsg(null);
+                      }}
+                      className="font-bold text-amber-700 dark:text-amber-400 hover:underline"
+                    >
+                      {useRecovery
+                        ? pick('Gunakan kode aplikasi', 'Use authenticator code')
+                        : pick('Gunakan kode pemulihan', 'Use recovery code')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTotpChallengeToken(null);
+                        setTotpCode('');
+                        setErrorMsg(null);
+                      }}
+                      className="font-bold text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                    >
+                      {pick('Kembali ke Login', 'Back to Sign In')}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
+                      Username
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="username"
+                      disabled={envConfigured}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 font-mono shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518] disabled:opacity-60"
+                    />
+                  </div>
 
-              <div>
-                <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
-                  {pick('Kata Sandi', 'Password')}
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete={isSetup ? 'new-password' : 'current-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      isSetup
-                        ? pick('Minimal 8 karakter', 'Minimum 8 characters')
-                        : pick('Masukkan kata sandi', 'Enter password')
-                    }
-                    className="w-full pl-3.5 pr-10 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
-                    aria-label={
-                      showPassword
-                        ? pick('Sembunyikan kata sandi', 'Hide password')
-                        : pick('Tampilkan kata sandi', 'Show password')
-                    }
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
+                  <div>
+                    <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
+                      {pick('Kata Sandi', 'Password')}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete={isSetup ? 'new-password' : 'current-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={
+                          isSetup
+                            ? pick('Minimal 8 karakter', 'Minimum 8 characters')
+                            : pick('Masukkan kata sandi', 'Enter password')
+                        }
+                        className="w-full pl-3.5 pr-10 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                        aria-label={
+                          showPassword
+                            ? pick('Sembunyikan kata sandi', 'Hide password')
+                            : pick('Tampilkan kata sandi', 'Show password')
+                        }
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
 
-              {isSetup && (
-                <div>
-                  <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
-                    {pick('Konfirmasi Kata Sandi', 'Confirm Password')}
-                  </label>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder={pick('Ulangi kata sandi', 'Re-enter password')}
-                    className="w-full px-3.5 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
-                  />
-                </div>
-              )}
+                  {isSetup && (
+                    <div>
+                      <label className="block font-bold text-zinc-800 dark:text-zinc-200 mb-1.5">
+                        {pick('Konfirmasi Kata Sandi', 'Confirm Password')}
+                      </label>
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder={pick('Ulangi kata sandi', 'Re-enter password')}
+                        className="w-full px-3.5 py-2.5 bg-white dark:bg-zinc-950 border-2 border-zinc-900 dark:border-zinc-600 rounded-xl text-zinc-950 dark:text-zinc-100 shadow-[2px_2px_0px_#18181b] dark:shadow-[2px_2px_0px_#000] focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
+                      />
+                    </div>
+                  )}
 
-              {!isSetup && (
-                <label className="flex items-center gap-2.5 cursor-pointer pt-1 pb-1">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="w-4 h-4 accent-[#F5C518] rounded"
-                  />
-                  <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                    {pick('Ingat Saya', 'Remember Me')}
-                  </span>
-                </label>
+                  {!isSetup && (
+                    <label className="flex items-center gap-2.5 cursor-pointer pt-1 pb-1">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="w-4 h-4 accent-[#F5C518] rounded"
+                      />
+                      <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                        {pick('Ingat Saya', 'Remember Me')}
+                      </span>
+                    </label>
+                  )}
+                </>
               )}
 
               <button
@@ -269,6 +380,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span>
                   {submitting
                     ? pick('Memproses...', 'Signing in...')
+                    : totpChallengeToken
+                    ? pick('Verifikasi & Masuk', 'Verify & Sign In')
                     : isSetup
                     ? pick('Simpan & Masuk ke Dasbor', 'Save & Open Dashboard')
                     : pick('Masuk', 'Sign In')}

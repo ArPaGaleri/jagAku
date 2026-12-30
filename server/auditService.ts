@@ -67,9 +67,15 @@ export async function recordServerActivity(payload: {
   description: string;
   user?: string;
   sourceIp?: string;
+  timestamp?: string;
   dedupeMs?: number;
 }): Promise<AuditLogItem | null> {
   const now = Date.now();
+  const parsedTs = payload.timestamp ? Date.parse(payload.timestamp) : NaN;
+  const isoTimestamp = Number.isFinite(parsedTs)
+    ? new Date(parsedTs).toISOString()
+    : new Date(now).toISOString();
+
   const dedupeWindow = payload.dedupeMs ?? 0;
   if (dedupeWindow > 0) {
     for (const [k, ts] of recentActivityDedupe.entries()) {
@@ -86,6 +92,17 @@ export async function recordServerActivity(payload: {
   await readAuditLogs({ limit: MAX_AUDIT_LOGS });
   const logs = auditCache ?? [];
 
+  if (payload.timestamp) {
+    const dupHistorical = logs.some(
+      (x) =>
+        x.nodeId === (payload.nodeId || 'local-node') &&
+        x.action === (payload.action || 'execute').slice(0, 48) &&
+        x.description === (payload.description || 'Aktivitas sistem').slice(0, 400) &&
+        x.timestamp === isoTimestamp
+    );
+    if (dupHistorical) return null;
+  }
+
   const item: AuditLogItem = {
     id: `act-${crypto.randomBytes(6).toString('hex')}`,
     nodeId: (payload.nodeId || 'local-node').slice(0, 64),
@@ -95,10 +112,13 @@ export async function recordServerActivity(payload: {
     description: (payload.description || 'Aktivitas sistem').slice(0, 400),
     user: (payload.user || 'System / Admin').slice(0, 64),
     sourceIp: (payload.sourceIp || 'Lokal').slice(0, 64),
-    timestamp: new Date(now).toISOString(),
+    timestamp: isoTimestamp,
   };
 
   logs.unshift(item);
+  if (payload.timestamp && logs.length > 1) {
+    logs.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  }
   if (logs.length > MAX_AUDIT_LOGS) {
     logs.length = MAX_AUDIT_LOGS;
   }

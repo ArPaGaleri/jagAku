@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Default configuration (override via environment variables if needed)
-PROJECT_NAME="${PROJECT_NAME:-jagaku-hub}"
+PROJECT_NAME="${PROJECT_NAME:-jagAku}"
 APP_DIR="${APP_DIR:-$(pwd)}"
 BRANCH="${BRANCH:-$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD)}"
 INSTALL_CMD="${INSTALL_CMD:-npm ci}"
@@ -30,7 +30,14 @@ git pull --ff-only origin "$BRANCH"
 
 echo "==> Installing dependencies..."
 if [ -f package-lock.json ]; then
-  $INSTALL_CMD
+  if ! $INSTALL_CMD; then
+    if [ "$INSTALL_CMD" = "npm ci" ]; then
+      echo "==> Warning: npm ci failed (likely out-of-sync package-lock.json). Falling back to npm install..."
+      npm install
+    else
+      exit 1
+    fi
+  fi
 else
   npm install
 fi

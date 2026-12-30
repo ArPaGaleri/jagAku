@@ -150,14 +150,14 @@ function sanitizeDeviceLabel(raw: unknown): string {
 
 function normalizeVapidSubject(raw: string): string {
   const clean = raw.trim();
-  if (!clean) return 'mailto:admin@jagaku.local';
+  if (!clean) return 'mailto:admin@example.com';
   if (clean.startsWith('mailto:') || clean.startsWith('https://')) {
     return clean;
   }
   if (clean.includes('@')) {
     return `mailto:${clean}`;
   }
-  return 'mailto:admin@jagaku.local';
+  return 'mailto:admin@example.com';
 }
 
 async function persistPushConfig(config: StoredPushConfig): Promise<void> {

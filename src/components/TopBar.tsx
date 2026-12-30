@@ -18,7 +18,14 @@ import type { AlertEvent } from '../types/system';
 import { formatTimeInTz } from '../utils/time';
 
 export type NavTab = 'overview' | 'docker' | 'files' | 'appstore' | 'monitor';
-export type TopBarMonitorSubTab = 'cluster' | 'docker' | 'configs';
+export type TopBarMonitorSubTab =
+  | 'cluster'
+  | 'uptime'
+  | 'alerts'
+  | 'incidents'
+  | 'docker'
+  | 'nginx'
+  | 'pm2';
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -29,12 +36,14 @@ interface TopBarProps {
   onToggleMobileMenu: () => void;
   alertHistory?: AlertEvent[];
   unreadCount?: number;
+  openIncidentsCount?: number;
   onMarkAllRead?: () => void;
   onOpenAlertsPage?: () => void;
   onOpenAlertEvent?: (ev: AlertEvent) => void;
   browserNotifSupported?: boolean;
   browserNotifEnabled?: boolean;
   onToggleBrowserNotif?: () => void;
+  onTestBrowserNotif?: () => Promise<{ ok: boolean; message?: string }>;
   soundEnabled?: boolean;
   onToggleSound?: () => void;
   onTestSound?: () => void;
@@ -45,6 +54,7 @@ type HeaderMenuItem = {
   labelId: string;
   labelEn: string;
   isActive: (activeTab: NavTab, monitorSubTab?: string) => boolean;
+  badgeCount?: number;
   onClick: () => void;
 };
 
@@ -57,69 +67,89 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleMobileMenu,
   alertHistory = [],
   unreadCount = 0,
+  openIncidentsCount = 0,
   onMarkAllRead,
   onOpenAlertsPage,
   onOpenAlertEvent,
   browserNotifSupported = false,
   browserNotifEnabled = false,
   onToggleBrowserNotif,
+  onTestBrowserNotif,
   soundEnabled = true,
   onToggleSound,
   onTestSound,
 }) => {
   const { lang, toggleLang, pick } = useI18n();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [pushTestBusy, setPushTestBusy] = useState(false);
+  const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const headerItems: HeaderMenuItem[] = [
     {
       id: 'overview',
-      labelId: 'Ikhtisar',
+      labelId: 'Overview',
       labelEn: 'Overview',
       isActive: (tab) => tab === 'overview',
       onClick: () => onSelectTab('overview'),
     },
     {
-      id: 'cluster-docker',
-      labelId: 'Docker Server',
-      labelEn: 'Docker Servers',
-      isActive: (tab, sub) => tab === 'monitor' && sub === 'docker',
-      onClick: () => {
-        if (onSelectMonitorSubTab) {
-          onSelectMonitorSubTab('docker');
-        } else {
-          onSelectTab('monitor');
-        }
-      },
-    },
-    {
-      id: 'cluster-configs',
-      labelId: 'Config & Log',
-      labelEn: 'Configs & Logs',
-      isActive: (tab, sub) => tab === 'monitor' && sub === 'configs',
-      onClick: () => {
-        if (onSelectMonitorSubTab) {
-          onSelectMonitorSubTab('configs');
-        } else {
-          onSelectTab('monitor');
-        }
-      },
-    },
-    {
-      id: 'files',
-      labelId: 'Berkas',
-      labelEn: 'Files',
-      isActive: (tab) => tab === 'files',
-      onClick: () => onSelectTab('files'),
-    },
-    {
       id: 'monitor',
       labelId: 'Monitor',
       labelEn: 'Monitor',
-      isActive: (tab, sub) => tab === 'monitor' && sub !== 'docker' && sub !== 'configs',
+      isActive: (tab, sub) =>
+        tab === 'monitor' &&
+        sub !== 'uptime' &&
+        sub !== 'alerts' &&
+        sub !== 'incidents' &&
+        sub !== 'auth-audit' &&
+        sub !== 'network-ports' &&
+        sub !== 'process-db',
       onClick: () => {
         if (onSelectMonitorSubTab) {
           onSelectMonitorSubTab('cluster');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'incidents',
+      labelId: 'Incidents',
+      labelEn: 'Incidents',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'incidents',
+      badgeCount: openIncidentsCount,
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('incidents');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'domain-ssl',
+      labelId: 'Domain & SSL',
+      labelEn: 'Domain & SSL',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'uptime',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('uptime');
+        } else {
+          onSelectTab('monitor');
+        }
+      },
+    },
+    {
+      id: 'notification',
+      labelId: 'Notification',
+      labelEn: 'Notification',
+      isActive: (tab, sub) => tab === 'monitor' && sub === 'alerts',
+      onClick: () => {
+        if (onSelectMonitorSubTab) {
+          onSelectMonitorSubTab('alerts');
         } else {
           onSelectTab('monitor');
         }
@@ -146,12 +176,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [notifOpen]);
 
   return (
-    <header className="sticky top-0 z-30 h-16 bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-4 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
-      <div className="flex items-center gap-3 shrink-0">
+    <header className="sticky top-0 z-30 h-16 w-full max-w-full bg-white/95 dark:bg-[#111216]/95 backdrop-blur border-b border-zinc-200 dark:border-zinc-800/90 px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          className="lg:hidden p-2 -ml-2 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          className="lg:hidden p-1.5 sm:p-2 -ml-1 sm:-ml-1.5 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] shrink-0"
           aria-label={pick('Buka menu navigasi', 'Open navigation menu')}
         >
           <Menu className="w-5 h-5" />
@@ -162,9 +192,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             e.preventDefault();
             onSelectTab('overview');
           }}
-          className="inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] rounded-lg"
+          className="inline-flex items-center whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] rounded-lg"
         >
-          <BrandLogo size="md" />
+          <BrandLogo size="md" compactMobile />
         </a>
       </div>
 
@@ -179,74 +209,37 @@ export const TopBar: React.FC<TopBarProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
+              className={`relative py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
                 active
-                  ? 'border-[#F5C518] text-zinc-950 dark:text-zinc-50'
+                  ? 'border-[#F5C518] text-zinc-950 dark:text-[#F5C518]'
                   : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
               }`}
             >
               {pick(item.labelId, item.labelEn)}
+              {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                <span className="absolute -top-1 -right-4 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[9px] font-extrabold font-mono leading-4 text-center tabular-nums">
+                  {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                </span>
+              )}
             </button>
           );
         })}
       </nav>
 
-      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        <PWAInstallButton compact />
-        <button
-          type="button"
-          onClick={onOpenAddServer}
-          className="neo-btn-primary inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
-        >
-          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-          <span className="hidden sm:inline">{pick('Tambah Server', 'Add Server')}</span>
-          <span className="sm:hidden">{pick('Server', 'Server')}</span>
-        </button>
-
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="hidden sm:inline-flex">
+          <PWAInstallButton compact />
+        </div>
         <button
           type="button"
           onClick={toggleLang}
           title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
           aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
-          className="neo-btn-secondary inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl border border-zinc-300 dark:border-zinc-700/80 bg-white dark:bg-[#18191e] hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
         >
-          <Languages className="w-3.5 h-3.5" />
+          <Languages className="hidden sm:inline w-3.5 h-3.5" />
           <span>{lang.toUpperCase()}</span>
         </button>
-
-        {onToggleSound && (
-          <button
-            type="button"
-            onClick={onToggleSound}
-            title={
-              soundEnabled
-                ? pick(
-                    'Suara notifikasi web aktif (klik untuk membisukan)',
-                    'Web alert sound enabled (click to mute)'
-                  )
-                : pick(
-                    'Suara notifikasi web dibisukan (klik untuk aktifkan)',
-                    'Web alert sound muted (click to unmute)'
-                  )
-            }
-            aria-label={
-              soundEnabled
-                ? pick('Bisukan suara alert web', 'Mute web alert sound')
-                : pick('Aktifkan suara alert web', 'Enable web alert sound')
-            }
-            className={`p-2 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
-              soundEnabled
-                ? 'neo-btn-secondary text-zinc-800 dark:text-zinc-200'
-                : 'border-2 border-zinc-300 dark:border-zinc-700 text-zinc-400 dark:text-zinc-500 bg-zinc-100/70 dark:bg-zinc-900/60'
-            }`}
-          >
-            {soundEnabled ? (
-              <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-zinc-400" />
-            )}
-          </button>
-        )}
 
         <div className="relative" ref={popoverRef}>
           <button
@@ -254,7 +247,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => setNotifOpen((prev) => !prev)}
             aria-label={pick('Notifikasi server & login SSH', 'Server & SSH login notifications')}
             aria-expanded={notifOpen}
-            className="relative neo-btn-secondary p-2 rounded-xl text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+            className="relative p-2 rounded-xl border border-zinc-300 dark:border-zinc-700/80 bg-white dark:bg-[#18191e] hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
           >
             {unreadCount > 0 ? (
               <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -339,21 +332,77 @@ export const TopBar: React.FC<TopBarProps> = ({
               )}
 
               {browserNotifSupported && onToggleBrowserNotif && (
-                <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-zinc-600 dark:text-zinc-400 font-medium">
-                    {pick('Notifikasi PWA & Web Push', 'PWA & Web Push Notifications')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onToggleBrowserNotif}
-                    className={`px-2 py-0.5 rounded-md font-bold border transition-colors ${
-                      browserNotifEnabled
-                        ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
-                        : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
-                    }`}
-                  >
-                    {browserNotifEnabled ? pick('Aktif', 'On') : pick('Aktifkan', 'Enable')}
-                  </button>
+                <div className="px-4 py-2 bg-[#FAF9F6] dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-600 dark:text-zinc-400 font-medium">
+                      {pick('Notifikasi PWA & Web Push', 'PWA & Web Push Notifications')}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onTestBrowserNotif && (
+                        <button
+                          type="button"
+                          disabled={pushTestBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (pushTestBusy) return;
+                            setPushTestBusy(true);
+                            setPushTestFeedback(null);
+                            void onTestBrowserNotif()
+                              .then((res) => {
+                                setPushTestFeedback({
+                                  ok: res.ok,
+                                  text:
+                                    res.message ||
+                                    (res.ok
+                                      ? pick('Tes PWA Push terkirim!', 'PWA Push test sent!')
+                                      : pick('Gagal mengirim tes push.', 'Failed to send push test.')),
+                                });
+                              })
+                              .catch((err) => {
+                                setPushTestFeedback({
+                                  ok: false,
+                                  text:
+                                    (err as Error)?.message ||
+                                    pick('Gagal mengirim tes push.', 'Failed to send push test.'),
+                                });
+                              })
+                              .finally(() => {
+                                setPushTestBusy(false);
+                              });
+                          }}
+                          className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-colors disabled:opacity-50"
+                          title={pick(
+                            'Kirim tes notifikasi Web Push ke seluruh perangkat PWA terdaftar',
+                            'Send a test Web Push notification to all registered PWA devices'
+                          )}
+                        >
+                          {pushTestBusy ? '...' : pick('Uji', 'Test')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onToggleBrowserNotif}
+                        className={`px-2 py-0.5 rounded-md font-bold border transition-colors ${
+                          browserNotifEnabled
+                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
+                            : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                        }`}
+                      >
+                        {browserNotifEnabled ? pick('Aktif', 'On') : pick('Aktifkan', 'Enable')}
+                      </button>
+                    </div>
+                  </div>
+                  {pushTestFeedback && (
+                    <p
+                      className={`text-[10px] font-semibold leading-snug ${
+                        pushTestFeedback.ok
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {pushTestFeedback.text}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -442,6 +491,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenAddServer}
+          title={pick('Tambah Server', 'Add Server')}
+          aria-label={pick('Tambah Server', 'Add Server')}
+          className="neo-btn-primary inline-flex items-center justify-center sm:gap-1.5 p-2 sm:px-3.5 sm:py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+        >
+          <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
+          <span className="hidden sm:inline">{pick('Tambah Server', 'Add Server')}</span>
+        </button>
       </div>
     </header>
   );

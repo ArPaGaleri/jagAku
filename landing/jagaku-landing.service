@@ -1,0 +1,16 @@
+[Unit]
+Description=jagAku Standalone Landing Page
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/jagAku/landing
+Environment=LANDING_HOST=127.0.0.1
+Environment=LANDING_PORT=3100
+ExecStart=/usr/bin/env node /opt/jagAku/landing/server.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

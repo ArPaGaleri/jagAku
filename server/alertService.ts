@@ -5,10 +5,14 @@ import path from 'node:path';
 import type {
   AlertEvent,
   GlobalAlertThresholds,
+  MaintenanceModeConfig,
   ServerNodeSummary,
   TelegramAlertConfigDTO,
+  TelegramDigestConfig,
+  UptimeMonitorSummary,
 } from '../src/types/system.ts';
 import { formatAlertNotificationTitle, resolveAlertDeepLink } from '../src/utils/format.ts';
+import { markIncidentTelegramDelivered, recordIncident } from './incidentService.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const ALERTS_FILE = path.join(DATA_DIR, 'alerts.json');
@@ -24,8 +28,21 @@ interface StoredAlertConfig {
   timezone: string;
   offlineAlertedNodes: Record<string, boolean>;
   globalThresholds: GlobalAlertThresholds;
+  maintenance: {
+    until: string | null;
+    reason?: string;
+    startedAt?: string;
+  };
+  digest: TelegramDigestConfig;
   history: AlertEvent[];
 }
+
+const DEFAULT_DIGEST: TelegramDigestConfig = {
+  enabled: false,
+  frequency: 'daily',
+  timeHHMM: '08:00',
+  dayOfWeek: 1, // Senin
+};
 
 const DEFAULT_THRESHOLDS: GlobalAlertThresholds = {
   cpuPercent: 85,
@@ -42,6 +59,33 @@ const DEFAULT_THRESHOLDS: GlobalAlertThresholds = {
   cooldownMinutes: 10,
   consecutiveChecks: 3,
 };
+
+function sanitizeTimeHHMM(raw: unknown, fallback = '08:00'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return fallback;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+function buildMaintenanceDTO(raw?: StoredAlertConfig['maintenance']): MaintenanceModeConfig {
+  const until = raw?.until ?? null;
+  const untilMs = until ? Date.parse(until) : NaN;
+  const active = Number.isFinite(untilMs) && untilMs > Date.now();
+  return {
+    active,
+    until: active ? until : null,
+    ...(active && raw?.reason ? { reason: raw.reason } : {}),
+    ...(active && raw?.startedAt ? { startedAt: raw.startedAt } : {}),
+  };
+}
+
+function isMaintenanceActive(config: StoredAlertConfig): boolean {
+  const until = config.maintenance?.until;
+  if (!until) return false;
+  const ms = Date.parse(until);
+  return Number.isFinite(ms) && ms > Date.now();
+}
 
 let cachedConfig: StoredAlertConfig | null = null;
 let alertWriteChain: Promise<unknown> = Promise.resolve();
@@ -142,15 +186,23 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const timeZoneValidCache = new Map<string, boolean>();
 function isValidIanaTimeZone(tz: string): boolean {
   const clean = tz.trim();
   if (!clean) return false;
+  const cached = timeZoneValidCache.get(clean);
+  if (cached !== undefined) return cached;
+  let valid = false;
   try {
     new Intl.DateTimeFormat('id-ID', { timeZone: clean });
-    return true;
+    valid = true;
   } catch {
-    return false;
+    valid = false;
   }
+  if (timeZoneValidCache.size < 64) {
+    timeZoneValidCache.set(clean, valid);
+  }
+  return valid;
 }
 
 function normalizeTimeZone(raw: unknown, fallback = 'Asia/Jakarta'): string {
@@ -167,6 +219,7 @@ function maskToken(token: string): string {
 }
 
 async function readAlertConfig(): Promise<StoredAlertConfig> {
+  if (cachedConfig) return cachedConfig;
   try {
     const raw = await fs.readFile(ALERTS_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoredAlertConfig>;
@@ -248,6 +301,32 @@ async function readAlertConfig(): Promise<StoredAlertConfig> {
           DEFAULT_THRESHOLDS.consecutiveChecks
         ),
       },
+      maintenance: {
+        until:
+          typeof parsed.maintenance?.until === 'string' && parsed.maintenance.until
+            ? parsed.maintenance.until
+            : null,
+        reason:
+          typeof parsed.maintenance?.reason === 'string'
+            ? parsed.maintenance.reason.slice(0, 140)
+            : undefined,
+        startedAt:
+          typeof parsed.maintenance?.startedAt === 'string'
+            ? parsed.maintenance.startedAt
+            : undefined,
+      },
+      digest: {
+        enabled: Boolean(parsed.digest?.enabled),
+        frequency: parsed.digest?.frequency === 'weekly' ? 'weekly' : 'daily',
+        timeHHMM: sanitizeTimeHHMM(parsed.digest?.timeHHMM, DEFAULT_DIGEST.timeHHMM),
+        dayOfWeek: clampInt(parsed.digest?.dayOfWeek, 0, 6, DEFAULT_DIGEST.dayOfWeek),
+        ...(typeof parsed.digest?.lastSentKey === 'string'
+          ? { lastSentKey: parsed.digest.lastSentKey }
+          : {}),
+        ...(typeof parsed.digest?.lastSentAt === 'string'
+          ? { lastSentAt: parsed.digest.lastSentAt }
+          : {}),
+      },
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_HISTORY) : [],
     };
     return cachedConfig;
@@ -260,6 +339,8 @@ async function readAlertConfig(): Promise<StoredAlertConfig> {
       timezone: normalizeTimeZone(DEFAULT_TIMEZONE, 'Asia/Jakarta'),
       offlineAlertedNodes: {},
       globalThresholds: { ...DEFAULT_THRESHOLDS },
+      maintenance: { until: null },
+      digest: { ...DEFAULT_DIGEST },
       history: [],
     };
     return cachedConfig;
@@ -328,6 +409,8 @@ export async function getAlertConfigDTO(): Promise<TelegramAlertConfigDTO> {
     messageThreadId: creds.messageThreadId,
     timezone: config.timezone,
     globalThresholds: { ...config.globalThresholds },
+    maintenance: buildMaintenanceDTO(config.maintenance),
+    digest: { ...config.digest },
   };
 }
 
@@ -354,6 +437,7 @@ export async function updateAlertConfig(payload: {
   messageThreadId?: string;
   timezone?: string;
   globalThresholds?: Partial<GlobalAlertThresholds>;
+  digest?: Partial<TelegramDigestConfig>;
 }): Promise<TelegramAlertConfigDTO> {
   return withAlertLock(async () => {
     const current = await readAlertConfig();
@@ -431,6 +515,28 @@ export async function updateAlertConfig(payload: {
     ),
   };
 
+  const d = payload.digest;
+  const nextDigest: TelegramDigestConfig = d
+    ? {
+        ...current.digest,
+        enabled: typeof d.enabled === 'boolean' ? d.enabled : current.digest.enabled,
+        frequency:
+          d.frequency === 'weekly'
+            ? 'weekly'
+            : d.frequency === 'daily'
+            ? 'daily'
+            : current.digest.frequency,
+        timeHHMM:
+          d.timeHHMM !== undefined
+            ? sanitizeTimeHHMM(d.timeHHMM, current.digest.timeHHMM)
+            : current.digest.timeHHMM,
+        dayOfWeek:
+          d.dayOfWeek !== undefined
+            ? clampInt(d.dayOfWeek, 0, 6, current.digest.dayOfWeek)
+            : current.digest.dayOfWeek,
+      }
+    : current.digest;
+
   const next: StoredAlertConfig = {
     ...current,
     enabled: typeof payload.enabled === 'boolean' ? payload.enabled : current.enabled,
@@ -439,6 +545,7 @@ export async function updateAlertConfig(payload: {
     messageThreadId: nextMessageThreadId,
     timezone: nextTimezone,
     globalThresholds: nextThresholds,
+    digest: nextDigest,
   };
 
     await persistAlertConfig(next);
@@ -642,6 +749,85 @@ async function broadcastAlertToPwa(event: AlertEvent, timezone: string): Promise
   }
 }
 
+async function recordIncidentFromAlertEvent(event: AlertEvent): Promise<void> {
+  if (
+    event.severity === 'resolved' ||
+    event.metric === 'recovery' ||
+    event.metric === 'test' ||
+    event.metric === 'login' ||
+    event.metric === 'security' ||
+    event.metric === 'service_attack' ||
+    event.metric === 'power'
+  ) {
+    return;
+  }
+
+  const isLocal = event.nodeId === 'local-node';
+  let category: 'system' | 'network' | 'container' | 'availability' = 'system';
+  let severity: 'critical' | 'high' | 'medium' | 'info' =
+    event.severity === 'critical' ? 'critical' : event.severity === 'warning' ? 'high' : 'info';
+  let sourceTag = isLocal ? 'Hub Telemetry' : 'Remote Agent Telemetry';
+  let nodeRole: 'hub' | 'agent' | 'domain' = isLocal
+    ? 'hub'
+    : event.nodeId.startsWith('srv-')
+    ? 'agent'
+    : 'domain';
+  let title = `${event.nodeName} · ${event.metric.toUpperCase()} Alert`;
+
+  if (event.metric === 'offline') {
+    category = 'availability';
+    severity = 'critical';
+    sourceTag = 'Cluster Heartbeat';
+    title = `Server Offline / Unreachable (${event.nodeName})`;
+  } else if (event.metric === 'container') {
+    category = 'container';
+    severity = event.severity === 'critical' ? 'critical' : 'high';
+    sourceTag = 'Docker Health';
+    title = `Container Issue on ${event.nodeName}`;
+  } else if (event.metric === 'bandwidth' || event.metric === 'latency') {
+    category = 'network';
+    severity = event.severity === 'critical' ? 'high' : 'medium';
+    title = `${event.nodeName} · Network ${event.metric === 'latency' ? 'Latency' : 'Bandwidth'} Alert`;
+  } else if (event.metric === 'domain') {
+    category = 'network';
+    severity = 'critical';
+    sourceTag = 'Domain & SSL Probe';
+    nodeRole = 'domain';
+    title = `Domain Down: ${event.nodeName}`;
+  } else if (event.metric === 'ssl' || event.metric === 'domain_expiry') {
+    category = 'network';
+    severity = event.severity === 'critical' ? 'critical' : 'medium';
+    sourceTag = 'Domain & SSL Probe';
+    nodeRole = 'domain';
+    title =
+      event.metric === 'ssl'
+        ? `SSL Expiry Warning: ${event.nodeName}`
+        : `Domain Expiry Warning: ${event.nodeName}`;
+  } else if (event.metric === 'battery') {
+    category = 'system';
+    severity = event.severity === 'critical' ? 'critical' : 'medium';
+    title = `Low Battery on ${event.nodeName}`;
+  }
+
+  try {
+    await recordIncident({
+      severity,
+      category,
+      title,
+      detail: `${event.message} (Nilai: ${event.valueLabel}, Batas: ${event.thresholdLabel})`,
+      nodeId: event.nodeId,
+      nodeName: event.nodeName,
+      nodeRole,
+      sourceTag,
+      telegramDelivered: event.telegramSent,
+      dedupeKey: `alert:${event.nodeId}:${event.metric}:${event.valueLabel}`,
+      dedupeMs: 15_000,
+    });
+  } catch (err) {
+    console.warn('[jagaku-incidents] Gagal mencatat insiden alert:', (err as Error).message);
+  }
+}
+
 async function appendAlertEvent(event: AlertEvent): Promise<void> {
   return withAlertLock(async () => {
     const config = await readAlertConfig();
@@ -650,6 +836,8 @@ async function appendAlertEvent(event: AlertEvent): Promise<void> {
       ...config,
       history: nextHistory,
     });
+    // Record into independent incident queue (never cleared by DELETE /api/alerts/history)
+    void recordIncidentFromAlertEvent(event);
     // Asynchronously dispatch Web Push to all subscribed PWA devices without blocking file save
     void broadcastAlertToPwa(event, config.timezone).then((sentCount) => {
       if (sentCount > 0) {
@@ -899,22 +1087,27 @@ export async function getEffectiveThresholdsForNode(
 export async function evaluateClusterAlerts(nodes: ServerNodeSummary[]): Promise<void> {
   return withAlertEvalLock(async () => {
     const config = await readAlertConfig();
+    if (isMaintenanceActive(config)) {
+      return;
+    }
     const creds = getEffectiveCredentials(config);
     const now = Date.now();
     const cooldownMs = config.globalThresholds.cooldownMinutes * 60 * 1000;
     const requiredStreak = config.globalThresholds.consecutiveChecks;
 
     for (const node of nodes) {
-    if (node.thresholds.notificationsEnabled === false) {
+    if (node.disabled || node.status === 'disabled' || node.thresholds.notificationsEnabled === false) {
+      const keepOfflineTracker =
+        !node.disabled && node.status === 'offline';
       for (const trackerKey of Array.from(alertTrackers.keys())) {
         if (trackerKey.startsWith(`${node.id}:`)) {
-          if (trackerKey === `${node.id}:offline` && node.status === 'offline') {
+          if (keepOfflineTracker && trackerKey === `${node.id}:offline`) {
             continue;
           }
           alertTrackers.delete(trackerKey);
         }
       }
-      if (node.status !== 'offline' && config.offlineAlertedNodes[node.id]) {
+      if ((node.disabled || node.status !== 'offline') && config.offlineAlertedNodes[node.id]) {
         await setNodeOfflineAlertState(node.id, false);
       }
       continue;
@@ -1520,22 +1713,6 @@ export async function dispatchNodePowerAlert(params: {
   force?: boolean;
   nodeNotificationsEnabled?: boolean;
 }): Promise<AlertEvent> {
-  if (!params.force && params.nodeNotificationsEnabled === false) {
-    return {
-      id: crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      nodeId: params.nodeId,
-      nodeName: params.nodeName,
-      metric: 'power',
-      severity: 'info',
-      valueLabel: '-',
-      thresholdLabel: 'Dinonaktifkan',
-      message: `Notifikasi power untuk ${params.nodeName} dinonaktifkan`,
-      telegramSent: false,
-      telegramStatus: 'Notifikasi server ini dinonaktifkan',
-    };
-  }
-
   if (!params.force && !claimEventDispatchSlot(`power:${params.nodeId}:${params.eventKind}`, 5000)) {
     return {
       id: crypto.randomUUID(),
@@ -1549,6 +1726,53 @@ export async function dispatchNodePowerAlert(params: {
       message: `Notifikasi power duplikat untuk ${params.nodeName} ditahan`,
       telegramSent: false,
       telegramStatus: 'Duplikat ditahan (< 5 detik)',
+    };
+  }
+
+  let incidentId: string | null = null;
+  if (!params.force) {
+    try {
+      const inc = await recordIncident({
+        severity:
+          params.eventKind === 'shutdown'
+            ? 'high'
+            : params.eventKind === 'scheduled_shutdown'
+            ? 'medium'
+            : 'info',
+        category: 'system',
+        title:
+          params.eventKind === 'startup'
+            ? `Server Started / Booted (${params.nodeName})`
+            : params.eventKind === 'scheduled_shutdown'
+            ? `Scheduled Shutdown Detected (${params.nodeName})`
+            : `Server Shutdown / Restart (${params.nodeName})`,
+        detail: params.detail,
+        nodeId: params.nodeId,
+        nodeName: params.nodeName,
+        nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+        sourceTag: params.nodeId === 'local-node' ? 'Hub Power Lifecycle' : 'Agent Power Lifecycle',
+        dedupeKey: `power:${params.nodeId}:${params.eventKind}`,
+        dedupeMs: 15_000,
+      });
+      incidentId = inc.id;
+    } catch {
+      // ignore incident store failure so alert dispatch continues
+    }
+  }
+
+  if (!params.force && params.nodeNotificationsEnabled === false) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'power',
+      severity: 'info',
+      valueLabel: '-',
+      thresholdLabel: 'Dinonaktifkan',
+      message: `Notifikasi power untuk ${params.nodeName} dinonaktifkan`,
+      telegramSent: false,
+      telegramStatus: 'Notifikasi server ini dinonaktifkan',
     };
   }
 
@@ -1574,8 +1798,10 @@ export async function dispatchNodePowerAlert(params: {
     .filter(Boolean)
     .join('\n');
 
+  const maintenanceMuted = !params.force && isMaintenanceActive(config);
   const hasCredentials = Boolean(creds.botToken && creds.chatId);
   const shouldSend =
+    !maintenanceMuted &&
     (params.force || (config.enabled && config.globalThresholds.powerAlert)) &&
     hasCredentials;
 
@@ -1583,12 +1809,18 @@ export async function dispatchNodePowerAlert(params: {
     ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
     : {
         sent: false,
-        statusText: !hasCredentials
+        statusText: maintenanceMuted
+          ? 'Ditahan (Mode Maintenance aktif)'
+          : !hasCredentials
           ? 'Telegram belum dikonfigurasi'
           : !config.enabled
           ? 'Notifikasi Telegram nonaktif'
           : 'Notifikasi power server nonaktif',
       };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
 
   const event: AlertEvent = {
     id: crypto.randomUUID(),
@@ -1619,22 +1851,6 @@ export async function dispatchServerLoginAlert(params: {
   force?: boolean;
   nodeNotificationsEnabled?: boolean;
 }): Promise<AlertEvent> {
-  if (!params.force && params.nodeNotificationsEnabled === false) {
-    return {
-      id: crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      nodeId: params.nodeId,
-      nodeName: params.nodeName,
-      metric: 'login',
-      severity: 'info',
-      valueLabel: `${params.username} (${params.sourceIp})`,
-      thresholdLabel: params.method,
-      message: `Notifikasi login untuk ${params.nodeName} dinonaktifkan`,
-      telegramSent: false,
-      telegramStatus: 'Notifikasi server ini dinonaktifkan',
-    };
-  }
-
   if (!params.force) {
     const uKey = params.username.trim().toLowerCase();
     const ipKey = params.sourceIp.trim().toLowerCase();
@@ -1673,10 +1889,63 @@ export async function dispatchServerLoginAlert(params: {
     recentEventDispatches.set(userKey, Date.now());
   }
 
+  const isSsh = params.method.toLowerCase().includes('ssh');
+  const isDashboard = params.method.toLowerCase().includes('dashboard');
+  const isRecovery = params.method.toLowerCase().includes('recovery');
+  const isRootUser = params.username.trim().toLowerCase() === 'root';
+
+  let incidentId: string | null = null;
+  if (!params.force) {
+    try {
+      const inc = await recordIncident({
+        severity: isRecovery ? 'high' : isSsh && isRootUser ? 'high' : isSsh ? 'medium' : 'info',
+        category: 'access',
+        title: isSsh
+          ? `SSH Access (${params.username} from ${params.sourceIp})`
+          : isDashboard
+          ? `Hub Dashboard Login (${params.username})`
+          : `Server Access (${params.username} from ${params.sourceIp})`,
+        detail: `Metode: ${params.method} · User: ${params.username} · IP: ${params.sourceIp}${
+          params.detail ? ` · ${params.detail}` : ''
+        }`,
+        nodeId: params.nodeId,
+        nodeName: params.nodeName,
+        nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+        sourceTag: isDashboard
+          ? 'Hub Web Auth'
+          : params.nodeId === 'local-node'
+          ? 'Hub SSH / Console'
+          : 'Agent SSH / Console',
+        sourceIp: params.sourceIp,
+        username: params.username,
+        dedupeKey: `login:${params.nodeId}:${params.username.toLowerCase()}:${params.sourceIp.toLowerCase()}:${params.method.toLowerCase()}`,
+        dedupeMs: 10_000,
+      });
+      incidentId = inc.id;
+    } catch {
+      // ignore incident store failure so alert dispatch continues
+    }
+  }
+
+  if (!params.force && params.nodeNotificationsEnabled === false) {
+    return {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'login',
+      severity: 'info',
+      valueLabel: `${params.username} (${params.sourceIp})`,
+      thresholdLabel: params.method,
+      message: `Notifikasi login untuk ${params.nodeName} dinonaktifkan`,
+      telegramSent: false,
+      telegramStatus: 'Notifikasi server ini dinonaktifkan',
+    };
+  }
+
   const config = await readAlertConfig();
   const creds = getEffectiveCredentials(config);
 
-  const isSsh = params.method.toLowerCase().includes('ssh');
   const titleText = isSsh ? 'LOGIN SSH TERDETEKSI' : 'AKTIVITAS LOGIN SERVER';
 
   const html = [
@@ -1691,8 +1960,10 @@ export async function dispatchServerLoginAlert(params: {
     .filter(Boolean)
     .join('\n');
 
+  const maintenanceMuted = !params.force && isMaintenanceActive(config);
   const hasCredentials = Boolean(creds.botToken && creds.chatId);
   const shouldSend =
+    !maintenanceMuted &&
     (params.force || (config.enabled && config.globalThresholds.loginAlert)) &&
     hasCredentials;
 
@@ -1706,6 +1977,10 @@ export async function dispatchServerLoginAlert(params: {
           ? 'Notifikasi Telegram nonaktif'
           : 'Notifikasi login server nonaktif',
       };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
 
   const event: AlertEvent = {
     id: crypto.randomUUID(),
@@ -1769,6 +2044,7 @@ export async function dispatchDomainAlert(params: {
     `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
   ].join('\n');
 
+  if (isMaintenanceActive(config)) return;
   const shouldSend =
     params.notifyTelegram && config.enabled && Boolean(creds.botToken && creds.chatId);
   const delivery = shouldSend
@@ -1822,12 +2098,34 @@ export async function dispatchSshBruteForceAlert(params: {
   lastUser?: string;
   nodeNotificationsEnabled?: boolean;
 }): Promise<void> {
-  const config = await readAlertConfig();
-  if (!config.globalThresholds.loginAlert) return;
-  if (params.nodeNotificationsEnabled === false) return;
-
   const dedupeKey = `bruteforce:${params.nodeId}:${params.ip}`;
   if (!claimEventDispatchSlot(dedupeKey, 60_000)) return;
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: 'critical',
+      category: 'security',
+      title: `SSH Brute-Force Attempt (${params.ip})`,
+      detail: `Percobaan gagal SSH: ${params.recentCount}x dalam 15 menit (total 24j: ${params.total24hCount}x) · Target user: ${params.lastUser || 'unknown'}`,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: 'SSH Brute-Force Defense',
+      sourceIp: params.ip,
+      username: params.lastUser || undefined,
+      dedupeKey,
+      dedupeMs: 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore incident store failure so alert dispatch continues
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (!config.globalThresholds.loginAlert) return;
+  if (params.nodeNotificationsEnabled === false) return;
 
   const creds = getEffectiveCredentials(config);
   const html = [
@@ -1848,6 +2146,10 @@ export async function dispatchSshBruteForceAlert(params: {
         statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
       };
 
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
   if (!delivery.deduplicated) {
     await appendAlertEvent({
       id: crypto.randomUUID(),
@@ -1864,5 +2166,538 @@ export async function dispatchSshBruteForceAlert(params: {
     });
   }
 }
+
+export async function dispatchServiceAttackAlert(params: {
+  nodeId: string;
+  nodeName: string;
+  source: 'nginx' | 'pm2';
+  service?: string;
+  ip: string;
+  severity: 'critical' | 'high';
+  reasons: string[];
+  burstCount: number;
+  recentCount: number;
+  total24hCount: number;
+  errorCount: number;
+  suspiciousCount: number;
+  activeMinutes15m: number;
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const dedupeKey = `service-attack:${params.nodeId}:${params.source}:${params.ip}`;
+  if (!claimEventDispatchSlot(dedupeKey, 60_000)) return;
+
+  const sourceLabel = params.source === 'nginx' ? 'Nginx' : 'PM2';
+  const svcTag = params.service && params.service !== params.source ? ` (${params.service})` : '';
+  const reasonText = params.reasons.join(', ');
+  const reqTarget =
+    params.lastMethod || params.lastPath
+      ? `${params.lastMethod ?? ''} ${params.lastPath ?? ''}`.trim()
+      : '-';
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: params.severity,
+      category: 'security',
+      title: `Serangan / Akses ${sourceLabel}${svcTag} (${params.ip})`,
+      detail: `${reasonText} · Burst 1m: ${params.burstCount} req · 15m: ${params.recentCount} req · Error: ${params.errorCount}x · Mencurigakan: ${params.suspiciousCount}x · Target terakhir: ${reqTarget}${params.lastStatus ? ` [${params.lastStatus}]` : ''}`,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: params.source === 'nginx' ? 'Nginx Access Defense' : 'PM2 Access Defense',
+      sourceIp: params.ip,
+      dedupeKey,
+      dedupeMs: 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore incident store failure so alert dispatch continues
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    `🚨 <b>INDIKASI SERANGAN / AKSES TINGGI ${sourceLabel.toUpperCase()}</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `Layanan: <b>${escapeHtml(sourceLabel + svcTag)}</b>`,
+    `IP Pengakses: <code>${escapeHtml(params.ip)}</code>`,
+    `Indikasi: <b>${escapeHtml(reasonText)}</b>`,
+    `Statistik: <b>${params.burstCount}</b> req/1m · <b>${params.recentCount}</b> req/15m (${params.activeMinutes15m} mnt aktif) · 24j: <b>${params.total24hCount}</b>`,
+    `Error/Probe: <b>${params.errorCount}x</b> error · <b>${params.suspiciousCount}x</b> path sensitif`,
+    ...(reqTarget !== '-'
+      ? [
+          `Target Terakhir: <code>${escapeHtml(reqTarget)}</code>${params.lastStatus ? ` (${params.lastStatus})` : ''}`,
+        ]
+      : []),
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'service_attack',
+      severity: params.severity === 'critical' ? 'critical' : 'warning',
+      valueLabel: `${params.recentCount} req/15m (${params.ip})`,
+      thresholdLabel: reasonText,
+      message: `${sourceLabel}${svcTag}: ${reasonText} dari IP ${params.ip} (${params.burstCount} req/1m, ${params.recentCount} req/15m, ${params.errorCount} error)`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function dispatchNetworkDefenseAlert(params: {
+  kind: 'watchlist' | 'high_volume';
+  nodeId: string;
+  nodeName: string;
+  ip: string;
+  connections: number;
+  totalSockets: number;
+  rxKbps: number;
+  txKbps: number;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const dedupeKey = `netdef:${params.kind}:${params.nodeId}:${params.ip}`;
+  if (!claimEventDispatchSlot(dedupeKey, 20 * 60_000)) return;
+
+  const isWatchlist = params.kind === 'watchlist';
+  const title = isWatchlist
+    ? `IP Watchlist Terdeteksi Aktif (${params.ip})`
+    : `High-Volume Socket IP (${params.ip} · ${params.connections} conn)`;
+  const detail = isWatchlist
+    ? `IP Watchlist/Blocklist ${params.ip} terdeteksi memiliki ${params.connections} koneksi socket aktif di ${params.nodeName}`
+    : `Total sockets: ${params.totalSockets} · IP ${params.ip} membuka ${params.connections} koneksi bersamaan · RX ${params.rxKbps.toFixed(2)} KB/s · TX ${params.txKbps.toFixed(2)} KB/s`;
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: isWatchlist ? 'critical' : 'high',
+      category: 'network',
+      title,
+      detail,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: 'Network & Socket Defense',
+      sourceIp: params.ip,
+      dedupeKey,
+      dedupeMs: 20 * 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore incident write error
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    isWatchlist ? `🚫 <b>IP WATCHLIST TERDETEKSI AKTIF</b>` : `🌐 <b>HIGH-VOLUME SOCKET ALERT</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `IP Remote: <code>${escapeHtml(params.ip)}</code>`,
+    `Koneksi Aktif IP: <b>${params.connections}</b> · Total Socket Node: <b>${params.totalSockets}</b>`,
+    `Bandwidth: RX <b>${params.rxKbps.toFixed(2)} KB/s</b> · TX <b>${params.txKbps.toFixed(2)} KB/s</b>`,
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'network',
+      severity: isWatchlist ? 'critical' : 'warning',
+      valueLabel: `${params.connections} conn (${params.ip})`,
+      thresholdLabel: isWatchlist ? 'IP Watchlist' : '>= 20 sockets',
+      message: detail,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function dispatchProcessWatchAlert(params: {
+  ruleId: string;
+  label: string;
+  pattern: string;
+  nodeId: string;
+  nodeName: string;
+  detail: string;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const dedupeKey = `procwatch:${params.ruleId}:${params.nodeId}`;
+  if (!claimEventDispatchSlot(dedupeKey, 20 * 60_000)) return;
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: 'critical',
+      category: 'system',
+      title: `Process Watch Down: ${params.label}`,
+      detail: `${params.detail} (pola: ${params.pattern})`,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: 'Process Integrity Watch',
+      dedupeKey,
+      dedupeMs: 20 * 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    `⚙️ <b>PROCESS WATCHDOG TIDAK AKTIF / DOWN</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `Target: <b>${escapeHtml(params.label)}</b> (<code>${escapeHtml(params.pattern)}</code>)`,
+    `Status: ${escapeHtml(params.detail)}`,
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'process',
+      severity: 'critical',
+      valueLabel: `${params.label}: DOWN`,
+      thresholdLabel: 'Process Watch',
+      message: `${params.label} (${params.pattern}) tidak aktif di ${params.nodeName}: ${params.detail}`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function setMaintenanceMode(params: {
+  durationMinutes: number;
+  reason?: string;
+}): Promise<TelegramAlertConfigDTO> {
+  return withAlertLock(async () => {
+    const config = await readAlertConfig();
+    const mins = Math.max(0, Math.min(10080, Math.round(Number(params.durationMinutes) || 0)));
+    const now = Date.now();
+    const cleanReason =
+      typeof params.reason === 'string' && params.reason.trim()
+        ? params.reason.trim().slice(0, 140)
+        : undefined;
+
+    const next: StoredAlertConfig = {
+      ...config,
+      maintenance:
+        mins > 0
+          ? {
+              until: new Date(now + mins * 60_000).toISOString(),
+              startedAt: new Date(now).toISOString(),
+              ...(cleanReason ? { reason: cleanReason } : {}),
+            }
+          : { until: null },
+    };
+
+    await persistAlertConfig(next);
+    return getAlertConfigDTO();
+  });
+}
+
+function getLocalClockParts(timeZone: string, date = new Date()): {
+  dateKey: string;
+  hhmm: string;
+  dayOfWeek: number;
+} {
+  const tz = normalizeTimeZone(timeZone);
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+    const dateKey = `${get('year')}-${get('month')}-${get('day')}`;
+    const hourRaw = get('hour') === '24' ? '00' : get('hour');
+    const hhmm = `${hourRaw.padStart(2, '0')}:${get('minute').padStart(2, '0')}`;
+    const wdMap: Record<string, number> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    const dayOfWeek = wdMap[get('weekday')] ?? date.getUTCDay();
+    return { dateKey, hhmm, dayOfWeek };
+  } catch {
+    return {
+      dateKey: date.toISOString().slice(0, 10),
+      hhmm: date.toISOString().slice(11, 16),
+      dayOfWeek: date.getUTCDay(),
+    };
+  }
+}
+
+function formatBytesShort(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+function buildClusterDigestHtml(
+  nodes: ServerNodeSummary[],
+  monitors: UptimeMonitorSummary[],
+  config: StoredAlertConfig
+): string {
+  const onlineCount = nodes.filter((n) => n.status !== 'offline').length;
+  const offlineCount = nodes.length - onlineCount;
+  const warnCount = nodes.filter((n) => n.status === 'warning' || n.status === 'critical').length;
+
+  const lines: string[] = [
+    `📊 <b>RINGKASAN KESEHATAN JAGAKU (${config.digest.frequency === 'weekly' ? 'MINGGUAN' : 'HARIAN'})</b>`,
+    `Status Cluster: <b>${onlineCount}/${nodes.length} Online</b>${offlineCount > 0 ? ` · 🔴 ${offlineCount} Offline` : ''}${warnCount > 0 ? ` · ⚠️ ${warnCount} Waspada` : ''}`,
+  ];
+
+  if (isMaintenanceActive(config) && config.maintenance.until) {
+    lines.push(
+      `🔇 <i>Mode Maintenance aktif s/d ${escapeHtml(formatAlertTime(config.timezone, new Date(config.maintenance.until)))}</i>`
+    );
+  }
+
+  lines.push('');
+  for (const node of nodes.slice(0, 12)) {
+    const icon =
+      node.status === 'offline'
+        ? '🔴'
+        : node.status === 'critical'
+        ? '🚨'
+        : node.status === 'warning'
+        ? '⚠️'
+        : '🟢';
+    if (!node.metrics || node.status === 'offline') {
+      lines.push(`${icon} <b>${escapeHtml(node.name)}</b> — Offline`);
+      continue;
+    }
+    const cpu = node.metrics.cpu.usagePercent.toFixed(0);
+    const ram = node.metrics.memory.usagePercent.toFixed(0);
+    const disk = node.metrics.storage.usagePercent.toFixed(0);
+    const temp =
+      typeof node.metrics.maxTempC === 'number' ? ` · ${Math.round(node.metrics.maxTempC)}°C` : '';
+    const bat =
+      node.metrics.battery?.present && typeof node.metrics.battery.percent === 'number'
+        ? ` · 🔋${Math.round(node.metrics.battery.percent)}%`
+        : '';
+    lines.push(
+      `${icon} <b>${escapeHtml(node.name)}</b> — CPU ${cpu}% · RAM ${ram}% · Disk ${disk}%${temp}${bat}`
+    );
+
+    const extras: string[] = [];
+    const traffic = node.metrics.network.traffic;
+    if (traffic) {
+      extras.push(
+        `Trafik bln: ${formatBytesShort(traffic.monthRxBytes + traffic.monthTxBytes)}`
+      );
+    }
+    const updates = node.metrics.systemUpdates?.upgradableCount ?? 0;
+    if (updates > 0) {
+      extras.push(`Update OS: ${updates}`);
+    }
+    const failedSsh = node.metrics.security?.failedSsh24hCount ?? 0;
+    if (failedSsh > 0) {
+      extras.push(`SSH gagal 24j: ${failedSsh}`);
+    }
+    if (extras.length > 0) {
+      lines.push(`   └ ${escapeHtml(extras.join(' · '))}`);
+    }
+  }
+
+  if (monitors.length > 0) {
+    const upMon = monitors.filter((m) => m.status === 'up' || m.status === 'degraded').length;
+    const downMon = monitors.filter((m) => m.status === 'down').length;
+    const expiringSsl = monitors.filter(
+      (m) => typeof m.certDaysRemaining === 'number' && m.certDaysRemaining <= 30
+    );
+    const expiringDom = monitors.filter(
+      (m) => typeof m.domainDaysRemaining === 'number' && m.domainDaysRemaining <= 30
+    );
+    lines.push('');
+    lines.push(
+      `🌐 <b>Domain & SSL:</b> ${upMon}/${monitors.length} Online${downMon > 0 ? ` · 🔴 ${downMon} Down` : ''}`
+    );
+    if (expiringSsl.length > 0) {
+      lines.push(
+        `   └ SSL ≤ 30 hari: ${escapeHtml(
+          expiringSsl.map((m) => `${m.name} (${m.certDaysRemaining}h)`).join(', ')
+        )}`
+      );
+    }
+    if (expiringDom.length > 0) {
+      lines.push(
+        `   └ Domain ≤ 30 hari: ${escapeHtml(
+          expiringDom.map((m) => `${m.name} (${m.domainDaysRemaining}h)`).join(', ')
+        )}`
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push(`• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`);
+  return lines.join('\n');
+}
+
+export async function sendTelegramDigestNow(
+  nodes: ServerNodeSummary[],
+  monitors: UptimeMonitorSummary[],
+  options?: { scheduledKey?: string }
+): Promise<AlertEvent> {
+  const config = await readAlertConfig();
+  const creds = getEffectiveCredentials(config);
+  if (!creds.botToken || !creds.chatId) {
+    throw new Error('Silakan isi Bot Token dan Chat ID Telegram terlebih dahulu.');
+  }
+
+  const html = buildClusterDigestHtml(nodes, monitors, config);
+  const delivery = await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId);
+
+  if (delivery.sent) {
+    await withAlertLock(async () => {
+      const latest = await readAlertConfig();
+      const nowIso = new Date().toISOString();
+      const key =
+        options?.scheduledKey || getLocalClockParts(latest.timezone).dateKey;
+      await persistAlertConfig({
+        ...latest,
+        digest: {
+          ...latest.digest,
+          lastSentKey: key,
+          lastSentAt: nowIso,
+        },
+      });
+    });
+  }
+
+  const event: AlertEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    nodeId: 'cluster',
+    nodeName: 'Ringkasan Cluster',
+    metric: 'test',
+    severity: 'info',
+    valueLabel: config.digest.frequency === 'weekly' ? 'Digest Mingguan' : 'Digest Harian',
+    thresholdLabel: `${nodes.length} server`,
+    message: `Laporan ringkas kesehatan cluster dikirim ke Telegram`,
+    telegramSent: delivery.sent,
+    telegramStatus: delivery.statusText,
+  };
+  await appendAlertEvent(event);
+
+  if (!delivery.sent) {
+    throw new Error(delivery.statusText);
+  }
+  return event;
+}
+
+let digestTimer: NodeJS.Timeout | null = null;
+export function startTelegramDigestScheduler(
+  getNodes: () => Promise<ServerNodeSummary[]>,
+  getMonitors: () => Promise<UptimeMonitorSummary[]>
+): void {
+  if (digestTimer) return;
+  const tick = async () => {
+    try {
+      const config = await readAlertConfig();
+      if (!config.digest.enabled) return;
+      const creds = getEffectiveCredentials(config);
+      if (!creds.botToken || !creds.chatId) return;
+
+      const clock = getLocalClockParts(config.timezone);
+      if (config.digest.frequency === 'weekly' && clock.dayOfWeek !== config.digest.dayOfWeek) {
+        return;
+      }
+      if (clock.hhmm !== config.digest.timeHHMM) return;
+
+      const scheduleKey = `${config.digest.frequency}:${clock.dateKey}`;
+      if (config.digest.lastSentKey === scheduleKey) return;
+
+      const [nodes, monitors] = await Promise.all([getNodes(), getMonitors()]);
+      await sendTelegramDigestNow(nodes, monitors, { scheduledKey: scheduleKey });
+    } catch {
+      // ignore transient scheduler errors
+    }
+  };
+
+  digestTimer = setInterval(() => {
+    void tick();
+  }, 45_000);
+  digestTimer.unref();
+}
+
 
 

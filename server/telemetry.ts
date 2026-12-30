@@ -44,8 +44,14 @@ let inFlightMetricsPromise: Promise<SystemMetrics> | null = null;
 let cachedDiskHealth: { timestamp: number; items: DiskHealthInfo[] } | null = null;
 let inFlightDiskHealthPromise: Promise<DiskHealthInfo[]> | null = null;
 const DISK_HEALTH_TTL_MS = 60 * 60 * 1000; // 1 hour cache to keep CPU & disk I/O ultra-low
+const PARTITIONS_CACHE_TTL_MS = 15_000;
+const THERMAL_CACHE_TTL_MS = 10_000;
+const BATTERY_CACHE_TTL_MS = 15_000;
+let cachedPartitions: { timestamp: number; items: DiskPartitionInfo[] } | null = null;
+let cachedThermal: { timestamp: number; items: TemperatureSensor[] } | null = null;
+let cachedBattery: { timestamp: number; info: BatteryInfo } | null = null;
 const historyBuffer: TelemetryPoint[] = [];
-const MAX_HISTORY = 1800; // 1 hour at 2s intervals
+const MAX_HISTORY = 1200; // 1 hour at 3s intervals
 
 const VIRTUAL_FS_TYPES = new Set([
   'proc',
@@ -228,6 +234,10 @@ async function readDiskIoRates(now: number): Promise<{ readRateKbps: number; wri
 }
 
 async function readMountedPartitions(): Promise<DiskPartitionInfo[]> {
+  const now = Date.now();
+  if (cachedPartitions && now - cachedPartitions.timestamp < PARTITIONS_CACHE_TTL_MS) {
+    return cachedPartitions.items;
+  }
   const partitions: DiskPartitionInfo[] = [];
   const seenMounts = new Set<string>();
 
@@ -302,9 +312,11 @@ async function readMountedPartitions(): Promise<DiskPartitionInfo[]> {
   }
 
   // Prefer '/' first, then sort by total size descending, cap to 8 partitions
-  return partitions
+  const result = partitions
     .sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.totalBytes - a.totalBytes))
     .slice(0, 8);
+  cachedPartitions = { timestamp: Date.now(), items: result };
+  return result;
 }
 
 async function runSmartctlJson(devPath: string): Promise<Record<string, any> | null> {
@@ -551,6 +563,10 @@ async function readDiskHealthCached(): Promise<DiskHealthInfo[]> {
 }
 
 async function readThermalSensors(): Promise<TemperatureSensor[]> {
+  const now = Date.now();
+  if (cachedThermal && now - cachedThermal.timestamp < THERMAL_CACHE_TTL_MS) {
+    return cachedThermal.items;
+  }
   const sensors: TemperatureSensor[] = [];
   try {
     const entries = await fs.readdir('/sys/class/thermal');
@@ -616,10 +632,16 @@ async function readThermalSensors(): Promise<TemperatureSensor[]> {
       // hwmon unavailable
     }
   }
-  return sensors.slice(0, 8);
+  const result = sensors.slice(0, 8);
+  cachedThermal = { timestamp: Date.now(), items: result };
+  return result;
 }
 
 async function readBatteryInfo(): Promise<BatteryInfo> {
+  const now = Date.now();
+  if (cachedBattery && now - cachedBattery.timestamp < BATTERY_CACHE_TTL_MS) {
+    return cachedBattery.info;
+  }
   const fallback: BatteryInfo = {
     present: false,
     percent: null,
@@ -679,19 +701,24 @@ async function readBatteryInfo(): Promise<BatteryInfo> {
     }
 
     if (capacities.length === 0) {
-      return acConnected !== undefined ? { ...fallback, acConnected } : fallback;
+      const info = acConnected !== undefined ? { ...fallback, acConnected } : fallback;
+      cachedBattery = { timestamp: Date.now(), info };
+      return info;
     }
 
     const avgPct = Number(
       (capacities.reduce((sum, v) => sum + v, 0) / capacities.length).toFixed(1)
     );
-    return {
+    const info: BatteryInfo = {
       present: true,
       percent: avgPct,
       status: resolvedStatus,
       acConnected,
     };
+    cachedBattery = { timestamp: Date.now(), info };
+    return info;
   } catch {
+    cachedBattery = { timestamp: Date.now(), info: fallback };
     return fallback;
   }
 }
@@ -983,7 +1010,7 @@ export function startTelemetrySampler(getDockerMode: () => 'socket' | 'local') {
   void sample();
   const timer = setInterval(() => {
     void sample();
-  }, 2000);
+  }, 3000);
   timer.unref();
 }
 
@@ -995,47 +1022,102 @@ export function getLatestMetrics(): SystemMetrics | null {
   return lastMetrics;
 }
 
+let cachedProcesses: { timestamp: number; items: ProcessItem[] } | null = null;
+let inFlightProcessPromise: Promise<ProcessItem[]> | null = null;
+
 export async function readActiveProcesses(): Promise<ProcessItem[]> {
-  const processes: ProcessItem[] = [];
-  try {
-    const entries = await fs.readdir('/proc');
-    for (const entry of entries) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const statusRaw = await fs.readFile(`/proc/${entry}/status`, 'utf8');
-        let name = 'process';
-        let state = 'S';
-        let vmRssKb = 0;
-        let threads = 1;
-        for (const line of statusRaw.split('\n')) {
-          if (line.startsWith('Name:')) {
-            name = line.slice(5).trim();
-          } else if (line.startsWith('State:')) {
-            state = line.slice(6).trim().slice(0, 1);
-          } else if (line.startsWith('VmRSS:')) {
-            const match = line.match(/(\d+)/);
-            if (match) vmRssKb = Number(match[1]);
-          } else if (line.startsWith('Threads:')) {
-            const match = line.match(/(\d+)/);
-            if (match) threads = Number(match[1]);
-          }
-        }
-        processes.push({
-          pid: Number(entry),
-          name,
-          state,
-          memoryMb: Number((vmRssKb / 1024).toFixed(1)),
-          threads,
-        });
-      } catch {
-        // process may have exited
-      }
-    }
-  } catch {
-    // /proc unavailable
+  const now = Date.now();
+  if (cachedProcesses && now - cachedProcesses.timestamp < 5000) {
+    return cachedProcesses.items;
+  }
+  if (inFlightProcessPromise) {
+    return inFlightProcessPromise;
   }
 
-  return processes
-    .sort((a, b) => b.memoryMb - a.memoryMb)
-    .slice(0, 20);
+  inFlightProcessPromise = (async () => {
+    try {
+      const { stdout } = await execFileAsync(
+        'ps',
+        ['-eo', 'pid=,stat=,nlwp=,%cpu=,rss=,comm=', '--sort=-%cpu'],
+        { timeout: 2500, env: { ...process.env, LC_ALL: 'C' } }
+      );
+      const byPid = new Map<number, ProcessItem>();
+      for (const line of stdout.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const cols = trimmed.split(/\s+/, 6);
+        if (cols.length < 6) continue;
+        const pid = Number.parseInt(cols[0], 10);
+        if (!Number.isFinite(pid) || pid <= 0) continue;
+        const cpuPct = Number.parseFloat(cols[3].replace(',', '.')) || 0;
+        const rssKb = Number.parseInt(cols[4], 10) || 0;
+        const item: ProcessItem = {
+          pid,
+          name: cols[5].trim().slice(0, 64),
+          state: cols[1].slice(0, 2) || 'S',
+          cpuPercent: Number(Math.max(0, cpuPct).toFixed(2)),
+          memoryMb: Number((rssKb / 1024).toFixed(1)),
+          threads: Math.max(1, Number.parseInt(cols[2], 10) || 1),
+        };
+        byPid.set(pid, item);
+      }
+
+      const all = Array.from(byPid.values());
+      const topCpu = [...all].sort((a, b) => (b.cpuPercent ?? 0) - (a.cpuPercent ?? 0)).slice(0, 15);
+      const topMem = [...all].sort((a, b) => b.memoryMb - a.memoryMb).slice(0, 15);
+      const merged = new Map<number, ProcessItem>();
+      for (const p of [...topCpu, ...topMem]) merged.set(p.pid, p);
+      const finalItems = Array.from(merged.values())
+        .sort((a, b) => b.memoryMb - a.memoryMb)
+        .slice(0, 28);
+      cachedProcesses = { timestamp: Date.now(), items: finalItems };
+      return finalItems;
+    } catch {
+      // Fallback to /proc scan if ps fails
+      const processes: ProcessItem[] = [];
+      try {
+        const entries = await fs.readdir('/proc');
+        for (const entry of entries) {
+          if (!/^\d+$/.test(entry)) continue;
+          try {
+            const statusRaw = await fs.readFile(`/proc/${entry}/status`, 'utf8');
+            let name = 'process';
+            let state = 'S';
+            let vmRssKb = 0;
+            let threads = 1;
+            for (const line of statusRaw.split('\n')) {
+              if (line.startsWith('Name:')) name = line.slice(5).trim();
+              else if (line.startsWith('State:')) state = line.slice(6).trim().slice(0, 1);
+              else if (line.startsWith('VmRSS:')) {
+                const match = line.match(/(\d+)/);
+                if (match) vmRssKb = Number(match[1]);
+              } else if (line.startsWith('Threads:')) {
+                const match = line.match(/(\d+)/);
+                if (match) threads = Number(match[1]);
+              }
+            }
+            processes.push({
+              pid: Number(entry),
+              name,
+              state,
+              cpuPercent: 0,
+              memoryMb: Number((vmRssKb / 1024).toFixed(1)),
+              threads,
+            });
+          } catch {
+            // process may have exited
+          }
+        }
+      } catch {
+        // /proc unavailable
+      }
+      const fallback = processes.sort((a, b) => b.memoryMb - a.memoryMb).slice(0, 20);
+      cachedProcesses = { timestamp: Date.now(), items: fallback };
+      return fallback;
+    } finally {
+      inFlightProcessPromise = null;
+    }
+  })();
+
+  return inFlightProcessPromise;
 }
