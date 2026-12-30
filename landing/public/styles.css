@@ -51,6 +51,7 @@ body {
   background-image: radial-gradient(var(--dot) 1px, transparent 1px);
   background-size: 22px 22px;
   line-height: 1.6;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -565,6 +566,9 @@ html.light .bento-num {
   border-radius: 16px;
   box-shadow: var(--shadow);
   padding: 24px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .install-bar {
@@ -574,16 +578,20 @@ html.light .bento-num {
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 18px;
+  min-width: 0;
 }
 
 .tab-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 4px;
   border-radius: 10px;
   background-color: var(--surface-alt);
   border: 1px solid var(--border);
+  max-width: 100%;
+  min-width: 0;
 }
 
 .tab-btn {
@@ -612,13 +620,17 @@ html.light .bento-num {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 18px 20px;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .code-wrap pre {
   margin: 0;
   font-size: 0.83rem;
   line-height: 1.65;
+  white-space: pre;
 }
 
 .install-cta-row {
@@ -677,6 +689,26 @@ html.light .bento-num {
 }
 
 @media (max-width: 720px) {
+  .container {
+    padding-inline: 16px;
+  }
+
+  .topbar-inner {
+    gap: 12px;
+    min-height: 60px;
+  }
+
+  .brand-wordmark {
+    gap: 8px;
+    font-size: 1.125rem;
+  }
+
+  .topbar .btn-primary {
+    padding: 8px 12px;
+    font-size: 0.8rem;
+    gap: 6px;
+  }
+
   .nav-links {
     display: none;
   }
@@ -687,6 +719,44 @@ html.light .bento-num {
 
   .hero {
     padding-top: 40px;
+  }
+
+  .install-box {
+    padding: 16px;
+  }
+
+  .install-bar {
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .tab-group {
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .tab-btn {
+    flex: 1 1 auto;
+    padding: 8px 10px;
+    font-size: 0.78rem;
+    text-align: center;
+  }
+
+  .install-bar .btn-secondary {
+    width: 100%;
+  }
+
+  .code-wrap {
+    padding: 14px;
+  }
+
+  .code-wrap pre {
+    font-size: 0.76rem;
+  }
+
+  .install-cta-row .btn-primary {
+    width: 100%;
   }
 }
 
