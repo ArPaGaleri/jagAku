@@ -4,18 +4,31 @@ import { promisify } from 'node:util';
 import type {
   ListeningPortInfo,
   SecuritySnapshot,
+  ServiceIpAccessStat,
   SshFailedAttemptStat,
 } from '../src/types/system.ts';
+import { classifyProxyIp } from './serviceAccessMonitor.ts';
 
 const execFileAsync = promisify(execFile);
 
 const PORTS_CACHE_TTL_MS = 60_000; // 1 minute cache to stay ultra-lightweight
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
 const WINDOW_15M_MS = 15 * 60 * 1000;
+const WINDOW_1M_MS = 60 * 1000;
 const BRUTE_FORCE_15M_THRESHOLD = 5;
 const BRUTE_FORCE_24H_THRESHOLD = 15;
 const BRUTE_FORCE_ALERT_THRESHOLD = 8; // 8 fails in 15m triggers alert
 const BRUTE_FORCE_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+
+// Thresholds for Nginx & PM2 HTTP/Service IP access attack detection
+const SERVICE_BURST_1M_THRESHOLD = 45; // >= 45 requests in 60s
+const SERVICE_RECENT_15M_THRESHOLD = 180; // >= 180 requests in 15m
+const SERVICE_CONTINUOUS_MINUTES_THRESHOLD = 5; // active across >= 5 distinct mins in 15m
+const SERVICE_CONTINUOUS_RECENT_MIN = 80; // ...with at least 80 requests in 15m
+const SERVICE_ERROR_15M_THRESHOLD = 20; // >= 20 4xx/5xx or error hits in 15m
+const SERVICE_SUSPICIOUS_15M_THRESHOLD = 5; // >= 5 scanner/exploit payload hits in 15m
+const SERVICE_ATTACK_COOLDOWN_MS = 20 * 60 * 1000;
+const MAX_TRACKED_IPS_PER_NODE = 120;
 
 export interface FailedSshAttemptInput {
   ip: string;
@@ -31,10 +44,66 @@ export interface BruteForceTrigger {
   lastUser?: string;
 }
 
+export interface ServiceAccessEventInput {
+  source: 'nginx' | 'pm2';
+  service?: string;
+  ip: string;
+  count?: number;
+  errorCount?: number;
+  suspiciousCount?: number;
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+  timestampMs?: number;
+  seedOnly?: boolean;
+}
+
+export interface ServiceAttackTrigger {
+  ip: string;
+  source: 'nginx' | 'pm2';
+  service?: string;
+  severity: 'critical' | 'high';
+  reasons: string[];
+  burstCount: number;
+  recentCount: number;
+  total24hCount: number;
+  errorCount: number;
+  suspiciousCount: number;
+  activeMinutes15m: number;
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+}
+
 interface StoredFailSample {
   ip: string;
   user?: string;
   ts: number;
+}
+
+interface MinuteBucket {
+  count: number;
+  errorCount: number;
+  suspiciousCount: number;
+}
+
+interface BurstIncrement {
+  ts: number;
+  count: number;
+  errorCount: number;
+  suspiciousCount: number;
+}
+
+interface TrackedServiceIpState {
+  ip: string;
+  source: 'nginx' | 'pm2';
+  service?: string;
+  buckets: Map<number, MinuteBucket>; // key = Math.floor(ts / 60_000)
+  bursts: BurstIncrement[];
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+  lastTs: number;
 }
 
 let cachedLocalPorts: { timestamp: number; ports: ListeningPortInfo[]; checkedAt: string } | null = null;
@@ -43,6 +112,10 @@ let inFlightPortsPromise: Promise<ListeningPortInfo[]> | null = null;
 // Per-node rolling 24h failed SSH samples (kept compact in memory)
 const failedSamplesByNode = new Map<string, StoredFailSample[]>();
 const alertCooldownByNodeIp = new Map<string, number>();
+
+// Per-node compact rolling 24h Nginx/PM2 IP access buckets
+const serviceAccessByNode = new Map<string, Map<string, TrackedServiceIpState>>();
+const serviceAlertCooldown = new Map<string, number>();
 
 function isLoopbackAddress(addr: string): boolean {
   const clean = addr.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
@@ -301,6 +374,236 @@ export function recordFailedSshEvents(
   return triggers;
 }
 
+function pruneTrackedServiceIp(entry: TrackedServiceIpState, now: number): void {
+  const minMinute24h = Math.floor((now - WINDOW_24H_MS) / 60_000);
+  for (const mKey of entry.buckets.keys()) {
+    if (mKey < minMinute24h) entry.buckets.delete(mKey);
+  }
+  const cutoff1m = now - WINDOW_1M_MS;
+  if (entry.bursts.length > 0) {
+    entry.bursts = entry.bursts.filter((b) => b.ts >= cutoff1m).slice(-60);
+  }
+}
+
+function summarizeTrackedServiceIp(
+  entry: TrackedServiceIpState,
+  now: number
+): ServiceIpAccessStat {
+  pruneTrackedServiceIp(entry, now);
+  const minMinute15m = Math.floor((now - WINDOW_15M_MS) / 60_000);
+
+  let count = 0;
+  let recentCount = 0;
+  let errorCount = 0;
+  let errorRecentCount = 0;
+  let suspiciousCount = 0;
+  let suspiciousRecentCount = 0;
+  let activeMinutes15m = 0;
+
+  for (const [mKey, b] of entry.buckets.entries()) {
+    count += b.count;
+    errorCount += b.errorCount;
+    suspiciousCount += b.suspiciousCount;
+    if (mKey >= minMinute15m) {
+      recentCount += b.count;
+      errorRecentCount += b.errorCount;
+      suspiciousRecentCount += b.suspiciousCount;
+      if (b.count > 0) activeMinutes15m += 1;
+    }
+  }
+
+  let burstCount = 0;
+  for (const b of entry.bursts) {
+    burstCount += b.count;
+  }
+
+  const proxyOrigin = classifyProxyIp(entry.ip);
+  const reasons: string[] = [];
+  if (!proxyOrigin) {
+    if (burstCount >= SERVICE_BURST_1M_THRESHOLD) {
+      reasons.push(`Flood ${burstCount} req/1m`);
+    }
+    if (recentCount >= SERVICE_RECENT_15M_THRESHOLD) {
+      reasons.push(`Trafik tinggi ${recentCount} req/15m`);
+    } else if (
+      activeMinutes15m >= SERVICE_CONTINUOUS_MINUTES_THRESHOLD &&
+      recentCount >= SERVICE_CONTINUOUS_RECENT_MIN
+    ) {
+      reasons.push(`Akses terus-menerus (${activeMinutes15m} mnt, ${recentCount} req/15m)`);
+    }
+    if (errorRecentCount >= SERVICE_ERROR_15M_THRESHOLD) {
+      reasons.push(`Lonjakan error ${errorRecentCount}x (4xx/5xx)`);
+    }
+  }
+  if (suspiciousRecentCount >= SERVICE_SUSPICIOUS_15M_THRESHOLD) {
+    reasons.push(
+      proxyOrigin
+        ? `Pemindaian exploit (${suspiciousRecentCount}x · Via ${
+            proxyOrigin === 'cloudflare' ? 'Cloudflare' : 'Tailscale'
+          })`
+        : `Pemindaian exploit/path (${suspiciousRecentCount}x)`
+    );
+  }
+
+  return {
+    ip: entry.ip,
+    source: entry.source,
+    ...(entry.service ? { service: entry.service } : {}),
+    count,
+    recentCount,
+    burstCount,
+    errorCount,
+    suspiciousCount,
+    activeMinutes15m,
+    ...(entry.lastMethod ? { lastMethod: entry.lastMethod } : {}),
+    ...(entry.lastPath ? { lastPath: entry.lastPath } : {}),
+    ...(entry.lastStatus !== undefined ? { lastStatus: entry.lastStatus } : {}),
+    ...(reasons.length > 0 ? { attackReasons: reasons } : {}),
+    ...(proxyOrigin ? { proxyOrigin } : {}),
+    flagged: reasons.length > 0,
+    lastSeenAt: new Date(entry.lastTs).toISOString(),
+  };
+}
+
+export function recordServiceAccessEvents(
+  nodeId: string,
+  events: ServiceAccessEventInput[]
+): ServiceAttackTrigger[] {
+  if (!nodeId || !Array.isArray(events) || events.length === 0) return [];
+  const now = Date.now();
+  const cutoff24h = now - WINDOW_24H_MS;
+
+  let nodeMap = serviceAccessByNode.get(nodeId);
+  if (!nodeMap) {
+    nodeMap = new Map<string, TrackedServiceIpState>();
+    serviceAccessByNode.set(nodeId, nodeMap);
+  }
+
+  let hasLiveEvent = false;
+  const touchedKeys = new Set<string>();
+
+  for (const ev of events.slice(0, 250)) {
+    const ip = typeof ev.ip === 'string' ? ev.ip.trim().slice(0, 64) : '';
+    if (!ip) continue;
+    const source: 'nginx' | 'pm2' = ev.source === 'pm2' ? 'pm2' : 'nginx';
+    const count = Math.max(1, Math.min(5000, Math.round(Number(ev.count) || 1)));
+    const errorCount = Math.max(0, Math.min(count, Math.round(Number(ev.errorCount) || 0)));
+    const suspiciousCount = Math.max(
+      0,
+      Math.min(count, Math.round(Number(ev.suspiciousCount) || 0))
+    );
+    const ts =
+      typeof ev.timestampMs === 'number' && Number.isFinite(ev.timestampMs)
+        ? Math.min(now, Math.max(cutoff24h, ev.timestampMs))
+        : now;
+    const minuteKey = Math.floor(ts / 60_000);
+    const entryKey = `${source}|${ip}`;
+
+    let entry = nodeMap.get(entryKey);
+    if (!entry) {
+      entry = {
+        ip,
+        source,
+        ...(typeof ev.service === 'string' && ev.service.trim()
+          ? { service: ev.service.trim().slice(0, 48) }
+          : {}),
+        buckets: new Map<number, MinuteBucket>(),
+        bursts: [],
+        lastTs: ts,
+      };
+      nodeMap.set(entryKey, entry);
+    }
+
+    const bucket = entry.buckets.get(minuteKey) ?? { count: 0, errorCount: 0, suspiciousCount: 0 };
+    bucket.count += count;
+    bucket.errorCount += errorCount;
+    bucket.suspiciousCount += suspiciousCount;
+    entry.buckets.set(minuteKey, bucket);
+
+    if (!ev.seedOnly) {
+      entry.bursts.push({ ts, count, errorCount, suspiciousCount });
+      hasLiveEvent = true;
+      touchedKeys.add(entryKey);
+    }
+
+    if (typeof ev.service === 'string' && ev.service.trim()) {
+      entry.service = ev.service.trim().slice(0, 48);
+    }
+    if (typeof ev.lastMethod === 'string' && ev.lastMethod.trim()) {
+      entry.lastMethod = ev.lastMethod.trim().slice(0, 12);
+    }
+    if (typeof ev.lastPath === 'string' && ev.lastPath.trim()) {
+      entry.lastPath = ev.lastPath.trim().slice(0, 180);
+    }
+    if (typeof ev.lastStatus === 'number' && Number.isFinite(ev.lastStatus)) {
+      entry.lastStatus = Math.round(ev.lastStatus);
+    }
+    if (ts >= entry.lastTs) entry.lastTs = ts;
+  }
+
+  // Keep per-node IP map bounded to protect memory on 1 GB VMs
+  if (nodeMap.size > MAX_TRACKED_IPS_PER_NODE) {
+    for (const [k, v] of nodeMap.entries()) {
+      pruneTrackedServiceIp(v, now);
+      if (v.buckets.size === 0) nodeMap.delete(k);
+    }
+    if (nodeMap.size > MAX_TRACKED_IPS_PER_NODE) {
+      const sorted = Array.from(nodeMap.entries()).sort((a, b) => a[1].lastTs - b[1].lastTs);
+      for (const [k] of sorted.slice(0, nodeMap.size - MAX_TRACKED_IPS_PER_NODE)) {
+        nodeMap.delete(k);
+      }
+    }
+  }
+
+  if (!hasLiveEvent || touchedKeys.size === 0) return [];
+
+  const triggers: ServiceAttackTrigger[] = [];
+  for (const key of touchedKeys) {
+    const entry = nodeMap.get(key);
+    if (!entry) continue;
+    const summary = summarizeTrackedServiceIp(entry, now);
+    if (!summary.flagged || !summary.attackReasons || summary.attackReasons.length === 0) {
+      continue;
+    }
+
+    const coolKey = `${nodeId}|${key}`;
+    const lastAlertTs = serviceAlertCooldown.get(coolKey) ?? 0;
+    if (now - lastAlertTs < SERVICE_ATTACK_COOLDOWN_MS) continue;
+
+    serviceAlertCooldown.set(coolKey, now);
+    const isCritical =
+      summary.burstCount >= SERVICE_BURST_1M_THRESHOLD ||
+      summary.suspiciousCount >= SERVICE_SUSPICIOUS_15M_THRESHOLD ||
+      summary.recentCount >= 250 ||
+      summary.errorCount >= 50;
+
+    triggers.push({
+      ip: summary.ip,
+      source: summary.source,
+      service: summary.service,
+      severity: isCritical ? 'critical' : 'high',
+      reasons: summary.attackReasons,
+      burstCount: summary.burstCount,
+      recentCount: summary.recentCount,
+      total24hCount: summary.count,
+      errorCount: summary.errorCount,
+      suspiciousCount: summary.suspiciousCount,
+      activeMinutes15m: summary.activeMinutes15m ?? 1,
+      lastMethod: summary.lastMethod,
+      lastPath: summary.lastPath,
+      lastStatus: summary.lastStatus,
+    });
+  }
+
+  for (const [k, ts] of serviceAlertCooldown.entries()) {
+    if (now - ts > SERVICE_ATTACK_COOLDOWN_MS * 2) {
+      serviceAlertCooldown.delete(k);
+    }
+  }
+
+  return triggers;
+}
+
 export function getSecuritySnapshot(
   nodeId: string,
   listeningPorts: ListeningPortInfo[],
@@ -346,16 +649,52 @@ export function getSecuritySnapshot(
       entry.count >= BRUTE_FORCE_24H_THRESHOLD
   );
 
+  // Summarize Nginx & PM2 accessing IPs
+  const svcMap = serviceAccessByNode.get(nodeId);
+  let nginxAccess15mCount = 0;
+  let pm2Access15mCount = 0;
+  const serviceSummaries: ServiceIpAccessStat[] = [];
+
+  if (svcMap) {
+    for (const [key, entry] of svcMap.entries()) {
+      const stat = summarizeTrackedServiceIp(entry, now);
+      if (entry.buckets.size === 0) {
+        svcMap.delete(key);
+        continue;
+      }
+      if (stat.source === 'nginx') nginxAccess15mCount += stat.recentCount;
+      else pm2Access15mCount += stat.recentCount;
+      serviceSummaries.push(stat);
+    }
+  }
+
+  const topServiceAccessIps = serviceSummaries
+    .sort(
+      (a, b) =>
+        (a.flagged === b.flagged ? 0 : a.flagged ? -1 : 1) ||
+        b.burstCount - a.burstCount ||
+        b.recentCount - a.recentCount ||
+        b.count - a.count
+    )
+    .slice(0, 15);
+
+  const serviceAttackDetected = topServiceAccessIps.some((x) => x.flagged);
+
   return {
     listeningPorts,
     failedSsh24hCount: samples.length,
     failedSsh15mCount,
     bruteForceDetected,
     topFailedIps,
+    nginxAccess15mCount,
+    pm2Access15mCount,
+    serviceAttackDetected,
+    topServiceAccessIps,
     checkedAt: checkedAt ?? cachedLocalPorts?.checkedAt ?? new Date().toISOString(),
   };
 }
 
 export function clearNodeSecurityState(nodeId: string): void {
   failedSamplesByNode.delete(nodeId);
+  serviceAccessByNode.delete(nodeId);
 }

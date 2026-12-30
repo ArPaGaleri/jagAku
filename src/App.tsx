@@ -102,6 +102,11 @@ export default function App() {
   const [alertConfig, setAlertConfig] = useState<TelegramAlertConfigDTO | null>(null);
   const [alertHistory, setAlertHistory] = useState<AlertEvent[]>([]);
   const [openIncidentsCount, setOpenIncidentsCount] = useState<number>(0);
+  const [defenseBadges, setDefenseBadges] = useState<{
+    activeSessions: number;
+    activeSockets: number;
+    watchedProcesses: number;
+  }>({ activeSessions: 0, activeSockets: 0, watchedProcesses: 0 });
   const [liveToasts, setLiveToasts] = useState<AlertEvent[]>([]);
   const [lastSeenAlertId, setLastSeenAlertId] = useState<string | null>(() => {
     try {
@@ -160,6 +165,9 @@ export default function App() {
           'nginx',
           'pm2',
           'incidents',
+          'auth-audit',
+          'network-ports',
+          'process-db',
           'alerts',
         ].includes(saved)
       ) {
@@ -244,7 +252,7 @@ export default function App() {
         pollTickRef.current = tick + 1;
         const includeSecondary = forceFull || tick % 3 === 0;
 
-        const [mRes, hRes, cRes, dRes, aRes, uRes, iRes] = await Promise.all([
+        const [mRes, hRes, cRes, dRes, aRes, uRes, iRes, bRes] = await Promise.all([
           authFetch('/api/system/metrics'),
           authFetch(`/api/system/history?range=${telemetryRange}`),
           authFetch(`/api/cluster/nodes?range=${telemetryRange}`),
@@ -252,9 +260,10 @@ export default function App() {
           includeSecondary ? authFetch('/api/alerts/config') : Promise.resolve(null),
           includeSecondary ? authFetch('/api/uptime/monitors') : Promise.resolve(null),
           includeSecondary ? authFetch('/api/incidents?limit=1') : Promise.resolve(null),
+          includeSecondary ? authFetch('/api/cluster/defense-badges') : Promise.resolve(null),
         ]);
 
-        const anyRateLimited = [mRes, hRes, cRes, dRes, aRes, uRes, iRes].some(
+        const anyRateLimited = [mRes, hRes, cRes, dRes, aRes, uRes, iRes, bRes].some(
           (r) => r && r.status === 429
         );
         if (anyRateLimited) {
@@ -373,6 +382,18 @@ export default function App() {
           setOpenIncidentsCount(iData.counts.open);
         }
       }
+      if (bRes && bRes.ok) {
+        const bData = (await bRes.json()) as {
+          activeSessions?: number;
+          activeSockets?: number;
+          watchedProcesses?: number;
+        };
+        setDefenseBadges({
+          activeSessions: bData.activeSessions ?? 0,
+          activeSockets: bData.activeSockets ?? 0,
+          watchedProcesses: bData.watchedProcesses ?? 0,
+        });
+      }
     } catch {
       // transient network retry on next poll
     } finally {
@@ -428,6 +449,7 @@ export default function App() {
     setAlertConfig(null);
     setAlertHistory([]);
     setOpenIncidentsCount(0);
+    setDefenseBadges({ activeSessions: 0, activeSockets: 0, watchedProcesses: 0 });
     setLiveToasts([]);
     alertBaselineInitRef.current = false;
     seenAlertIdsRef.current.clear();
@@ -571,6 +593,16 @@ export default function App() {
             setFocusNodeId(nodeId);
             setFocusTrigger((prev) => prev + 1);
           }
+          return true;
+        }
+        if (open === 'network-ports') {
+          setActiveTab('monitor');
+          setMonitorSubTab('network-ports');
+          return true;
+        }
+        if (open === 'process-db') {
+          setActiveTab('monitor');
+          setMonitorSubTab('process-db');
           return true;
         }
         if (open === 'alerts' || parsed.hash === '#alerts') {
@@ -758,97 +790,122 @@ export default function App() {
   ).length;
 
   return (
-    <div className="min-h-screen flex jagaku-canvas overflow-x-clip text-zinc-900 dark:text-zinc-100">
-      <Sidebar
+    <div className="min-h-screen flex flex-col jagaku-canvas overflow-x-clip text-zinc-900 dark:text-zinc-100">
+      <TopBar
         activeTab={activeTab}
+        monitorSubTab={monitorSubTab}
         onSelectTab={(tab) => handleNavigate(tab)}
-        isNginxActive={activeTab === 'monitor' && monitorSubTab === 'nginx'}
-        onOpenNginx={() => {
-          setMonitorSubTab('nginx');
+        onSelectMonitorSubTab={(sub) => {
+          setMonitorSubTab(sub);
           setActiveTab('monitor');
         }}
-        isPm2Active={activeTab === 'monitor' && monitorSubTab === 'pm2'}
-        onOpenPm2={() => {
-          setMonitorSubTab('pm2');
+        onOpenAddServer={() => {
+          setMonitorSubTab('cluster');
           setActiveTab('monitor');
+          setAddServerTrigger((prev) => prev + 1);
         }}
-        isClusterDockerActive={activeTab === 'monitor' && monitorSubTab === 'docker'}
-        onOpenClusterDocker={() => {
-          setMonitorSubTab('docker');
-          setActiveTab('monitor');
-        }}
-        clusterRunningContainers={clusterRunningContainers}
-        clusterTotalContainers={clusterTotalContainers}
-        isTerminalActive={activeTab === 'monitor' && monitorSubTab === 'terminal'}
-        onOpenTerminal={() => {
-          setMonitorSubTab('terminal');
-          setActiveTab('monitor');
-        }}
-        isUptimeActive={activeTab === 'monitor' && monitorSubTab === 'uptime'}
-        onOpenUptime={() => {
-          setMonitorSubTab('uptime');
-          setActiveTab('monitor');
-        }}
-        uptimeUpCount={uptimeUpCount}
-        uptimeTotalCount={uptimeMonitors.length}
-        isIncidentsActive={activeTab === 'monitor' && monitorSubTab === 'incidents'}
-        onOpenIncidents={() => {
-          setMonitorSubTab('incidents');
-          setActiveTab('monitor');
-        }}
+        onToggleMobileMenu={() => setMobileMenuOpen(true)}
+        alertHistory={alertHistory}
+        unreadCount={unreadCount}
         openIncidentsCount={openIncidentsCount}
-        metrics={metrics}
-        runningContainers={runningContainers}
-        totalContainers={containers.length}
-        onlineNodes={onlineNodes}
-        totalNodes={totalNodes}
-        darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        authUsername={authUsername}
-        onOpenSecurity2FA={() => setShowTotpModal(true)}
-        onLogout={() => void handleLogout()}
+        onMarkAllRead={handleMarkAllRead}
+        onOpenAlertsPage={() => {
+          handleMarkAllRead();
+          setMonitorSubTab('alerts');
+          setActiveTab('monitor');
+        }}
+        onOpenAlertEvent={(ev) => {
+          handleMarkAllRead();
+          navigateFromAlertEvent(ev);
+        }}
+        browserNotifSupported={typeof window !== 'undefined' && 'Notification' in window}
+        browserNotifEnabled={browserNotifEnabled}
+        onToggleBrowserNotif={() => void handleToggleBrowserNotif()}
+        onTestBrowserNotif={handleTestBrowserNotif}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
+        onTestSound={() => handleTestSound('warning')}
       />
 
-      <div className="flex-1 min-w-0 max-w-full flex flex-col">
-        <TopBar
+      <div className="flex flex-1 min-w-0">
+        <Sidebar
           activeTab={activeTab}
-          monitorSubTab={monitorSubTab}
           onSelectTab={(tab) => handleNavigate(tab)}
-          onSelectMonitorSubTab={(sub) => {
-            setMonitorSubTab(sub);
+          isNginxActive={activeTab === 'monitor' && monitorSubTab === 'nginx'}
+          onOpenNginx={() => {
+            setMonitorSubTab('nginx');
             setActiveTab('monitor');
           }}
-          onOpenAddServer={() => {
-            setMonitorSubTab('cluster');
+          isPm2Active={activeTab === 'monitor' && monitorSubTab === 'pm2'}
+          onOpenPm2={() => {
+            setMonitorSubTab('pm2');
             setActiveTab('monitor');
-            setAddServerTrigger((prev) => prev + 1);
           }}
-          onToggleMobileMenu={() => setMobileMenuOpen(true)}
-          alertHistory={alertHistory}
-          unreadCount={unreadCount}
+          isClusterDockerActive={activeTab === 'monitor' && monitorSubTab === 'docker'}
+          onOpenClusterDocker={() => {
+            setMonitorSubTab('docker');
+            setActiveTab('monitor');
+          }}
+          clusterRunningContainers={clusterRunningContainers}
+          clusterTotalContainers={clusterTotalContainers}
+          isTerminalActive={activeTab === 'monitor' && monitorSubTab === 'terminal'}
+          onOpenTerminal={() => {
+            setMonitorSubTab('terminal');
+            setActiveTab('monitor');
+          }}
+          isUptimeActive={activeTab === 'monitor' && monitorSubTab === 'uptime'}
+          onOpenUptime={() => {
+            setMonitorSubTab('uptime');
+            setActiveTab('monitor');
+          }}
+          uptimeUpCount={uptimeUpCount}
+          uptimeTotalCount={uptimeMonitors.length}
+          isIncidentsActive={activeTab === 'monitor' && monitorSubTab === 'incidents'}
+          onOpenIncidents={() => {
+            setMonitorSubTab('incidents');
+            setActiveTab('monitor');
+          }}
           openIncidentsCount={openIncidentsCount}
-          onMarkAllRead={handleMarkAllRead}
-          onOpenAlertsPage={() => {
+          isAuthAuditActive={activeTab === 'monitor' && monitorSubTab === 'auth-audit'}
+          onOpenAuthAudit={() => {
+            setMonitorSubTab('auth-audit');
+            setActiveTab('monitor');
+          }}
+          activeSessionsCount={defenseBadges.activeSessions}
+          isNetworkActive={activeTab === 'monitor' && monitorSubTab === 'network-ports'}
+          onOpenNetwork={() => {
+            setMonitorSubTab('network-ports');
+            setActiveTab('monitor');
+          }}
+          activeSocketsCount={defenseBadges.activeSockets}
+          isProcessDbActive={activeTab === 'monitor' && monitorSubTab === 'process-db'}
+          onOpenProcessDb={() => {
+            setMonitorSubTab('process-db');
+            setActiveTab('monitor');
+          }}
+          watchedProcessCount={defenseBadges.watchedProcesses}
+          isAlertsActive={activeTab === 'monitor' && monitorSubTab === 'alerts'}
+          onOpenAlerts={() => {
             handleMarkAllRead();
             setMonitorSubTab('alerts');
             setActiveTab('monitor');
           }}
-          onOpenAlertEvent={(ev) => {
-            handleMarkAllRead();
-            navigateFromAlertEvent(ev);
-          }}
-          browserNotifSupported={typeof window !== 'undefined' && 'Notification' in window}
-          browserNotifEnabled={browserNotifEnabled}
-          onToggleBrowserNotif={() => void handleToggleBrowserNotif()}
-          onTestBrowserNotif={handleTestBrowserNotif}
-          soundEnabled={soundEnabled}
-          onToggleSound={handleToggleSound}
-          onTestSound={() => handleTestSound('warning')}
+          alertsEnabled={Boolean(alertConfig?.enabled)}
+          metrics={metrics}
+          runningContainers={runningContainers}
+          totalContainers={containers.length}
+          onlineNodes={onlineNodes}
+          totalNodes={totalNodes}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          authUsername={authUsername}
+          onOpenSecurity2FA={() => setShowTotpModal(true)}
+          onLogout={() => void handleLogout()}
         />
 
-        <main className="flex-1 min-w-0 px-3 sm:px-6 lg:px-8 py-5 lg:py-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 px-3 sm:px-6 lg:px-8 py-5 lg:py-7 max-w-7xl w-full mx-auto">
           <div key={activeTab} className="min-w-0 animate-[fadeIn_160ms_ease-out]">
             {activeTab === 'overview' && (
               <OverviewView

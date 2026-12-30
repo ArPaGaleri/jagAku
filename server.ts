@@ -58,10 +58,13 @@ import {
   deleteRemoteNode,
   executeNodeControlAction,
   executeNodeToolAction,
+  getAuthAuditSnapshot,
+  getNetworkDefenseSnapshot,
   getNodePushToken,
   getNodeServerLogs,
   getNodeServerTools,
   getNodeSystemUpdates,
+  getProcessDefenseSnapshot,
   ingestRemoteNodeMetrics,
   isNodeNotificationsEnabled,
   listClusterNodes,
@@ -73,6 +76,8 @@ import {
   updateNodeSettings,
   verifyAgentPullToken,
 } from './server/clusterService.ts';
+import { addWatchlistIp, removeWatchlistIp } from './server/networkDefenseService.ts';
+import { addProcessWatch, deleteProcessWatch } from './server/processDefenseService.ts';
 import { resetNodeTrafficStats } from './server/trafficService.ts';
 import { listHostServices, performHostServiceAction } from './server/serviceManager.ts';
 import {
@@ -169,7 +174,13 @@ function getActor(req: AuthenticatedRequest): { user?: string; sourceIp?: string
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (err instanceof SyntaxError && 'status' in err && (err as { status: number }).status === 400 && 'body' in err) {
@@ -198,12 +209,14 @@ app.get('/api/auth/status', async (req, res) => {
 });
 
 app.post('/api/auth/setup', async (req, res) => {
+  const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
   try {
+    assertLoginRateLimit(clientIp);
     const username = typeof req.body?.username === 'string' ? req.body.username : 'admin';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const rememberMe = Boolean(req.body?.rememberMe);
     const result = await claimInitialAdmin(username, password, rememberMe);
-    const clientIp = (req.ip || 'unknown').replace(/^::ffff:/, '');
+    clearLoginFailures(clientIp);
     void recordServerActivity({
       nodeId: 'local-node',
       nodeName: 'Panel Web jagAku',
@@ -215,6 +228,7 @@ app.post('/api/auth/setup', async (req, res) => {
     });
     res.status(201).json(result);
   } catch (err) {
+    recordLoginFailure(clientIp);
     res.status(400).json({ error: (err as Error).message });
   }
 });
@@ -817,6 +831,9 @@ app.use('/api/uptime', requireAuth);
 app.use('/api/terminal', requireAuth);
 app.use('/api/security', requireAuth);
 app.use('/api/incidents', requireAuth);
+app.use('/api/auth-audit', requireAuth);
+app.use('/api/network-defense', requireAuth);
+app.use('/api/process-defense', requireAuth);
 
 // Threat & Incident Queue APIs (manual-only status transitions; isolated from alert history clearing)
 app.get('/api/incidents', async (req, res) => {
@@ -1145,6 +1162,141 @@ app.get('/api/cluster/nodes', async (req, res) => {
     res.json({ nodes });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Lightweight counts for sidebar badges
+app.get('/api/cluster/defense-badges', async (_req, res) => {
+  try {
+    const [authData, netData, procData] = await Promise.all([
+      getAuthAuditSnapshot('all'),
+      getNetworkDefenseSnapshot('all'),
+      getProcessDefenseSnapshot('all'),
+    ]);
+    res.json({
+      activeSessions: authData.sessions.length,
+      activeSockets: netData.totalSockets,
+      watchedProcesses: procData.watches.length,
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Authentication & SSH Audit APIs
+app.get('/api/auth-audit', async (req, res) => {
+  try {
+    const nodeId = typeof req.query.nodeId === 'string' ? req.query.nodeId : 'all';
+    const data = await getAuthAuditSnapshot(nodeId);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Network & Socket Defense APIs
+app.get('/api/network-defense', async (req, res) => {
+  try {
+    const nodeId = typeof req.query.nodeId === 'string' ? req.query.nodeId : 'all';
+    const data = await getNetworkDefenseSnapshot(nodeId);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/network-defense/watchlist', async (req: AuthenticatedRequest, res) => {
+  try {
+    const watchlist = await addWatchlistIp(req.body?.ip, req.body?.note);
+    const addedIp = String(req.body?.ip || '').trim() || watchlist[0]?.ip || '-';
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'config',
+      action: 'watchlist_add',
+      description: `Menambahkan IP ${addedIp} ke daftar pantau Network Watchdog`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.status(201).json({ watchlist });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.delete('/api/network-defense/watchlist/:ip', async (req: AuthenticatedRequest, res) => {
+  try {
+    const rawIp = decodeURIComponent(String(req.params.ip || ''));
+    await removeWatchlistIp(rawIp);
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'config',
+      action: 'watchlist_remove',
+      description: `Menghapus IP ${rawIp} dari daftar pantau Network Watchdog`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// Process Integrity & Database Services APIs
+app.get('/api/process-defense', async (req, res) => {
+  try {
+    const nodeId = typeof req.query.nodeId === 'string' ? req.query.nodeId : 'all';
+    const data = await getProcessDefenseSnapshot(nodeId);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/process-defense/watches', async (req: AuthenticatedRequest, res) => {
+  try {
+    const rule = await addProcessWatch({
+      label: req.body?.label,
+      type: req.body?.type,
+      pattern: req.body?.pattern,
+      nodeId: req.body?.nodeId,
+    });
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: rule.nodeId === 'all' ? 'local-node' : rule.nodeId,
+      nodeName: 'Panel Web jagAku',
+      category: 'service',
+      action: 'process_watch_add',
+      description: `Menambahkan Process Watch "${rule.label}" (${rule.type}: ${rule.pattern})`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.status(201).json({ rule });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.delete('/api/process-defense/watches/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '');
+    await deleteProcessWatch(id);
+    const actor = getActor(req);
+    void recordServerActivity({
+      nodeId: 'local-node',
+      nodeName: 'Panel Web jagAku',
+      category: 'service',
+      action: 'process_watch_remove',
+      description: `Menghapus aturan Process Watch (${id})`,
+      user: actor.user,
+      sourceIp: actor.sourceIp,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
 });
 
@@ -1791,6 +1943,8 @@ app.get('/api/files/raw', async (req, res) => {
       res.status(400).json({ error: 'Target adalah direktori' });
       return;
     }
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none';");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.sendFile(absPath);
   } catch (err) {
     handleFileError(res, err);

@@ -210,7 +210,7 @@ export function resolveAlertDeepLink(
   event: Pick<AlertEvent, 'id' | 'nodeId' | 'metric' | 'message'>
 ): {
   url: string;
-  subTab: 'telemetry' | 'uptime' | 'alerts';
+  subTab: 'telemetry' | 'uptime' | 'alerts' | 'network-ports' | 'process-db';
   nodeId?: string;
   monitorId?: string;
 } {
@@ -221,6 +221,22 @@ export function resolveAlertDeepLink(
     !event.nodeId
   ) {
     return { url: '/?open=alerts', subTab: 'alerts' };
+  }
+
+  if (event.metric === 'network') {
+    return {
+      url: `/?open=network-ports&nodeId=${encodeURIComponent(event.nodeId)}`,
+      subTab: 'network-ports',
+      nodeId: event.nodeId,
+    };
+  }
+
+  if (event.metric === 'process') {
+    return {
+      url: `/?open=process-db&nodeId=${encodeURIComponent(event.nodeId)}`,
+      subTab: 'process-db',
+      nodeId: event.nodeId,
+    };
   }
 
   if (isDomainAlertEvent(event)) {
@@ -254,6 +270,9 @@ export function formatAlertNotificationTitle(
   if (event.metric === 'domain_expiry') return `📅 Masa Berlaku Domain Hampir Habis — ${event.nodeName}`;
   if (event.metric === 'ssl') return `⚠️ SSL Mendekati Kedaluwarsa — ${event.nodeName}`;
   if (event.metric === 'security') return `🛡️ Deteksi Brute-Force SSH — ${event.nodeName}`;
+  if (event.metric === 'service_attack') return `🚨 Serangan / Akses Berlebih Nginx & PM2 — ${event.nodeName}`;
+  if (event.metric === 'network') return `🌐 Peringatan Socket & Jaringan — ${event.nodeName}`;
+  if (event.metric === 'process') return `⚙️ Peringatan Proses / Daemon — ${event.nodeName}`;
   if (event.metric === 'latency') return `📡 Gangguan Jaringan / Ping — ${event.nodeName}`;
   if (event.metric === 'container') return `🐳 Masalah Kesehatan Container — ${event.nodeName}`;
   return `🚨 Peringatan ${event.nodeName}`;

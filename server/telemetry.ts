@@ -1022,47 +1022,102 @@ export function getLatestMetrics(): SystemMetrics | null {
   return lastMetrics;
 }
 
+let cachedProcesses: { timestamp: number; items: ProcessItem[] } | null = null;
+let inFlightProcessPromise: Promise<ProcessItem[]> | null = null;
+
 export async function readActiveProcesses(): Promise<ProcessItem[]> {
-  const processes: ProcessItem[] = [];
-  try {
-    const entries = await fs.readdir('/proc');
-    for (const entry of entries) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const statusRaw = await fs.readFile(`/proc/${entry}/status`, 'utf8');
-        let name = 'process';
-        let state = 'S';
-        let vmRssKb = 0;
-        let threads = 1;
-        for (const line of statusRaw.split('\n')) {
-          if (line.startsWith('Name:')) {
-            name = line.slice(5).trim();
-          } else if (line.startsWith('State:')) {
-            state = line.slice(6).trim().slice(0, 1);
-          } else if (line.startsWith('VmRSS:')) {
-            const match = line.match(/(\d+)/);
-            if (match) vmRssKb = Number(match[1]);
-          } else if (line.startsWith('Threads:')) {
-            const match = line.match(/(\d+)/);
-            if (match) threads = Number(match[1]);
-          }
-        }
-        processes.push({
-          pid: Number(entry),
-          name,
-          state,
-          memoryMb: Number((vmRssKb / 1024).toFixed(1)),
-          threads,
-        });
-      } catch {
-        // process may have exited
-      }
-    }
-  } catch {
-    // /proc unavailable
+  const now = Date.now();
+  if (cachedProcesses && now - cachedProcesses.timestamp < 5000) {
+    return cachedProcesses.items;
+  }
+  if (inFlightProcessPromise) {
+    return inFlightProcessPromise;
   }
 
-  return processes
-    .sort((a, b) => b.memoryMb - a.memoryMb)
-    .slice(0, 20);
+  inFlightProcessPromise = (async () => {
+    try {
+      const { stdout } = await execFileAsync(
+        'ps',
+        ['-eo', 'pid=,stat=,nlwp=,%cpu=,rss=,comm=', '--sort=-%cpu'],
+        { timeout: 2500, env: { ...process.env, LC_ALL: 'C' } }
+      );
+      const byPid = new Map<number, ProcessItem>();
+      for (const line of stdout.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const cols = trimmed.split(/\s+/, 6);
+        if (cols.length < 6) continue;
+        const pid = Number.parseInt(cols[0], 10);
+        if (!Number.isFinite(pid) || pid <= 0) continue;
+        const cpuPct = Number.parseFloat(cols[3].replace(',', '.')) || 0;
+        const rssKb = Number.parseInt(cols[4], 10) || 0;
+        const item: ProcessItem = {
+          pid,
+          name: cols[5].trim().slice(0, 64),
+          state: cols[1].slice(0, 2) || 'S',
+          cpuPercent: Number(Math.max(0, cpuPct).toFixed(2)),
+          memoryMb: Number((rssKb / 1024).toFixed(1)),
+          threads: Math.max(1, Number.parseInt(cols[2], 10) || 1),
+        };
+        byPid.set(pid, item);
+      }
+
+      const all = Array.from(byPid.values());
+      const topCpu = [...all].sort((a, b) => (b.cpuPercent ?? 0) - (a.cpuPercent ?? 0)).slice(0, 15);
+      const topMem = [...all].sort((a, b) => b.memoryMb - a.memoryMb).slice(0, 15);
+      const merged = new Map<number, ProcessItem>();
+      for (const p of [...topCpu, ...topMem]) merged.set(p.pid, p);
+      const finalItems = Array.from(merged.values())
+        .sort((a, b) => b.memoryMb - a.memoryMb)
+        .slice(0, 28);
+      cachedProcesses = { timestamp: Date.now(), items: finalItems };
+      return finalItems;
+    } catch {
+      // Fallback to /proc scan if ps fails
+      const processes: ProcessItem[] = [];
+      try {
+        const entries = await fs.readdir('/proc');
+        for (const entry of entries) {
+          if (!/^\d+$/.test(entry)) continue;
+          try {
+            const statusRaw = await fs.readFile(`/proc/${entry}/status`, 'utf8');
+            let name = 'process';
+            let state = 'S';
+            let vmRssKb = 0;
+            let threads = 1;
+            for (const line of statusRaw.split('\n')) {
+              if (line.startsWith('Name:')) name = line.slice(5).trim();
+              else if (line.startsWith('State:')) state = line.slice(6).trim().slice(0, 1);
+              else if (line.startsWith('VmRSS:')) {
+                const match = line.match(/(\d+)/);
+                if (match) vmRssKb = Number(match[1]);
+              } else if (line.startsWith('Threads:')) {
+                const match = line.match(/(\d+)/);
+                if (match) threads = Number(match[1]);
+              }
+            }
+            processes.push({
+              pid: Number(entry),
+              name,
+              state,
+              cpuPercent: 0,
+              memoryMb: Number((vmRssKb / 1024).toFixed(1)),
+              threads,
+            });
+          } catch {
+            // process may have exited
+          }
+        }
+      } catch {
+        // /proc unavailable
+      }
+      const fallback = processes.sort((a, b) => b.memoryMb - a.memoryMb).slice(0, 20);
+      cachedProcesses = { timestamp: Date.now(), items: fallback };
+      return fallback;
+    } finally {
+      inFlightProcessPromise = null;
+    }
+  })();
+
+  return inFlightProcessPromise;
 }

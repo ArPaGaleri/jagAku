@@ -100,7 +100,13 @@ export const TopBar: React.FC<TopBarProps> = ({
       labelId: 'Monitor',
       labelEn: 'Monitor',
       isActive: (tab, sub) =>
-        tab === 'monitor' && sub !== 'uptime' && sub !== 'alerts' && sub !== 'incidents',
+        tab === 'monitor' &&
+        sub !== 'uptime' &&
+        sub !== 'alerts' &&
+        sub !== 'incidents' &&
+        sub !== 'auth-audit' &&
+        sub !== 'network-ports' &&
+        sub !== 'process-db',
       onClick: () => {
         if (onSelectMonitorSubTab) {
           onSelectMonitorSubTab('cluster');
@@ -170,12 +176,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [notifOpen]);
 
   return (
-    <header className="sticky top-0 z-30 h-16 w-full max-w-full bg-[#FAF9F6]/95 dark:bg-[#111215]/95 backdrop-blur border-b-2 border-zinc-900 dark:border-zinc-800 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
-      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
+    <header className="sticky top-0 z-30 h-16 w-full max-w-full bg-white/95 dark:bg-[#111216]/95 backdrop-blur border-b border-zinc-200 dark:border-zinc-800/90 px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          className="lg:hidden p-1.5 sm:p-2 -ml-1 sm:-ml-2 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] shrink-0"
+          className="lg:hidden p-1.5 sm:p-2 -ml-1 sm:-ml-1.5 rounded-lg text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] shrink-0"
           aria-label={pick('Buka menu navigasi', 'Open navigation menu')}
         >
           <Menu className="w-5 h-5" />
@@ -205,7 +211,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={item.onClick}
               className={`relative py-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518] ${
                 active
-                  ? 'border-[#F5C518] text-zinc-950 dark:text-zinc-50'
+                  ? 'border-[#F5C518] text-zinc-950 dark:text-[#F5C518]'
                   : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100'
               }`}
             >
@@ -220,27 +226,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <div className="hidden sm:inline-flex">
           <PWAInstallButton compact />
         </div>
         <button
           type="button"
-          onClick={onOpenAddServer}
-          title={pick('Tambah Server', 'Add Server')}
-          aria-label={pick('Tambah Server', 'Add Server')}
-          className="neo-btn-primary inline-flex items-center justify-center sm:gap-1.5 p-1.5 sm:px-4 sm:py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
-        >
-          <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
-          <span className="hidden sm:inline">{pick('Tambah Server', 'Add Server')}</span>
-        </button>
-
-        <button
-          type="button"
           onClick={toggleLang}
           title={pick('Switch language to English', 'Ubah bahasa ke Indonesia')}
           aria-label={pick('Ubah bahasa ke Inggris', 'Switch language to Indonesian')}
-          className="neo-btn-secondary inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+          className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl border border-zinc-300 dark:border-zinc-700/80 bg-white dark:bg-[#18191e] hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
         >
           <Languages className="hidden sm:inline w-3.5 h-3.5" />
           <span>{lang.toUpperCase()}</span>
@@ -252,7 +247,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => setNotifOpen((prev) => !prev)}
             aria-label={pick('Notifikasi server & login SSH', 'Server & SSH login notifications')}
             aria-expanded={notifOpen}
-            className="relative neo-btn-secondary p-1.5 sm:p-2 rounded-xl text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
+            className="relative p-2 rounded-xl border border-zinc-300 dark:border-zinc-700/80 bg-white dark:bg-[#18191e] hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5C518]"
           >
             {unreadCount > 0 ? (
               <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -496,6 +491,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenAddServer}
+          title={pick('Tambah Server', 'Add Server')}
+          aria-label={pick('Tambah Server', 'Add Server')}
+          className="neo-btn-primary inline-flex items-center justify-center sm:gap-1.5 p-2 sm:px-3.5 sm:py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+        >
+          <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
+          <span className="hidden sm:inline">{pick('Tambah Server', 'Add Server')}</span>
+        </button>
       </div>
     </header>
   );

@@ -957,6 +957,55 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
             </div>
           </div>
 
+          {/* Top Client IPs Accessing Nginx */}
+          {(() => {
+            const nginxIps = (selectedNode?.metrics?.security?.topServiceAccessIps ?? []).filter(
+              (x) => x.source === 'nginx'
+            );
+            const hasFlagged = nginxIps.some((x) => x.flagged);
+            return (
+              <div className="neo-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className={`w-4 h-4 ${hasFlagged ? 'text-red-500' : 'text-[#F5C518]'}`} />
+                  <div>
+                    <h3 className="text-xs font-extrabold text-zinc-950 dark:text-zinc-50">
+                      IP Pengakses Nginx ({selectedNode?.metrics?.security?.nginxAccess15mCount ?? 0} req / 15m)
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Otomatis mendeteksi flood, akses terus-menerus, error 4xx/5xx berlebih &amp; pemindaian exploit
+                    </p>
+                  </div>
+                </div>
+                {nginxIps.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {nginxIps.slice(0, 6).map((ipStat) => (
+                      <span
+                        key={ipStat.ip}
+                        title={
+                          ipStat.attackReasons?.length
+                            ? ipStat.attackReasons.join(' · ')
+                            : `${ipStat.lastMethod ?? ''} ${ipStat.lastPath ?? ''}`.trim()
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                          ipStat.flagged
+                            ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-400/60 font-bold'
+                            : 'bg-[#FAF9F6] dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                        }`}
+                      >
+                        <span>{ipStat.ip}</span>
+                        <span className="text-[10px] opacity-80">{ipStat.recentCount}/15m</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Belum ada IP publik tercatat di access/error log Nginx
+                  </span>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Nginx Access & Error Log Viewer */}
           <div className="neo-card rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
@@ -1237,6 +1286,55 @@ export const ServerConfigView: React.FC<ServerConfigViewProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Top Client IPs Accessing PM2 */}
+          {(() => {
+            const pm2Ips = (selectedNode?.metrics?.security?.topServiceAccessIps ?? []).filter(
+              (x) => x.source === 'pm2'
+            );
+            const hasFlagged = pm2Ips.some((x) => x.flagged);
+            return (
+              <div className="neo-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className={`w-4 h-4 ${hasFlagged ? 'text-red-500' : 'text-[#F5C518]'}`} />
+                  <div>
+                    <h3 className="text-xs font-extrabold text-zinc-950 dark:text-zinc-50">
+                      IP Pengakses Service PM2 ({selectedNode?.metrics?.security?.pm2Access15mCount ?? 0} hit / 15m)
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Mengekstrak IP klien dari stdout/stderr PM2 dan mengirim peringatan bila ada akses mencurigakan
+                    </p>
+                  </div>
+                </div>
+                {pm2Ips.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {pm2Ips.slice(0, 6).map((ipStat) => (
+                      <span
+                        key={ipStat.ip}
+                        title={
+                          ipStat.attackReasons?.length
+                            ? ipStat.attackReasons.join(' · ')
+                            : `${ipStat.service ?? 'pm2'} · ${ipStat.lastPath ?? ''}`
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                          ipStat.flagged
+                            ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-400/60 font-bold'
+                            : 'bg-[#FAF9F6] dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                        }`}
+                      >
+                        <span>{ipStat.ip}</span>
+                        <span className="text-[10px] opacity-80">{ipStat.recentCount}/15m</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Belum ada IP klien tercatat di log PM2
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           {/* PM2 Logs + Ecosystem Config Split */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

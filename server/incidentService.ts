@@ -107,10 +107,10 @@ async function ensureIncidentsLoaded(): Promise<IncidentItem[]> {
 }
 
 async function persistIncidents(items: IncidentItem[]): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
   const tmpFile = `${INCIDENTS_FILE}.tmp.${process.pid}.${Date.now()}`;
   const payload = JSON.stringify({ incidents: items }, null, 2);
-  await fs.writeFile(tmpFile, payload, 'utf8');
+  await fs.writeFile(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
   await fs.rename(tmpFile, INCIDENTS_FILE);
   cachedIncidents = items;
 }

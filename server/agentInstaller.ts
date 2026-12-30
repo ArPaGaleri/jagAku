@@ -167,7 +167,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -f "$SCRIPT_PATH"
   rm -rf "$CFG_DIR"
   rm -f /tmp/jagaku-agent-payload-*.json /tmp/jagaku-agent-resp-*.txt /tmp/jagaku-state-*.json \
-        /tmp/jagaku-updates-*.json /tmp/jagaku-smart-*.json /tmp/jagaku-ports-*.json \
+        /tmp/jagaku-auth-*.json /tmp/jagaku-updates-*.json /tmp/jagaku-smart-*.json /tmp/jagaku-ports-*.json \
         /tmp/jagaku-ping-*.json /tmp/jagaku-ping-target-*.txt /tmp/jagaku-dockerdf-*.json \
         /tmp/jagaku-tools-*.json /tmp/jagaku-compose-paths-*.json /tmp/jagaku-term-*.pid \
         /tmp/jagaku-term-*.sid 2>/dev/null || true
@@ -201,7 +201,7 @@ TMP_SCRIPT="$(mktemp)"
 trap 'rm -f "$TMP_SCRIPT"' EXIT
 
 echo "==> Mengunduh jagaku-agent.sh dari \${HUB_URL}/api/agent/script ..."
-HTTP_CODE="$(curl -sSL -w "%{http_code}" -o "$TMP_SCRIPT" \\
+HTTP_CODE="$(curl -sSL --proto '=https,http' --proto-redir '=https,http' -w "%{http_code}" -o "$TMP_SCRIPT" \\
   -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36" \\
   "\${HUB_URL}/api/agent/script")"
 
@@ -241,6 +241,7 @@ After=network-online.target
 
 [Service]
 Type=simple
+UMask=0077
 Environment=JAGAKU_CONFIG_FILE=\${CONFIG_PATH}
 ExecStart=\${SCRIPT_PATH}
 Restart=always
@@ -278,6 +279,7 @@ After=network.target
 [Service]
 Type=simple
 User=root
+UMask=0077
 Environment=JAGAKU_CONFIG_FILE=\${CONFIG_PATH}
 ExecStart=\${SCRIPT_PATH}
 Restart=always

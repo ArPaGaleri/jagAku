@@ -12,6 +12,7 @@ export interface ServerLoginEvent {
   sourceIp: string;
   method: string;
   timestamp: string;
+  detail?: string;
 }
 
 export interface HostActivityEvent {
@@ -78,26 +79,178 @@ const USER_MOD_RE =
   /\b(useradd|usermod|userdel|groupadd|groupdel|passwd|chpasswd)\b(?:\[\d+\])?:\s+(.+)$/;
 const DPKG_ACTION_RE = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(install|upgrade|remove|purge)\s+(\S+)\s+(\S+)\s+(\S+)/;
 
-async function readWhoSessions(): Promise<{ key: string; user: string; tty: string; source: string }[]> {
-  try {
-    const { stdout } = await execFileAsync('who', [], { timeout: 2500 });
-    const sessions: { key: string; user: string; tty: string; source: string }[] = [];
-    for (const line of stdout.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parts = trimmed.split(/\s+/);
-      if (parts.length < 2) continue;
-      const user = parts[0].slice(0, 48);
-      const tty = parts[1].slice(0, 32);
-      const hostMatch = trimmed.match(/\(([^)]+)\)\s*$/);
-      const source = hostMatch ? hostMatch[1].slice(0, 64) : tty;
-      const key = `${user}|${tty}|${source}`;
-      sessions.push({ key, user, tty, source });
-    }
-    return sessions;
-  } catch {
-    return [];
+export interface LocalWhoSession {
+  key: string;
+  user: string;
+  tty: string;
+  source: string;
+  sourceIp: string;
+  loginTime: string;
+}
+
+const WHO_CACHE_TTL_MS = 4000;
+let cachedWhoSessions: { fetchedAt: number; sessions: LocalWhoSession[] } | null = null;
+let inFlightWhoPromise: Promise<LocalWhoSession[]> | null = null;
+
+function parseWhoLine(line: string): LocalWhoSession | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(/\s+/);
+  if (parts.length < 2) return null;
+  const user = parts[0].slice(0, 48);
+  const tty = parts[1].slice(0, 32);
+  const hostMatch = trimmed.match(/\(([^)]+)\)\s*$/);
+  const source = hostMatch ? hostMatch[1].slice(0, 64) : tty;
+  const sourceIp = hostMatch ? hostMatch[1].slice(0, 64) : 'local';
+
+  // Extract login time columns between tty and optional trailing (...)
+  let withoutHost = hostMatch ? trimmed.slice(0, hostMatch.index).trim() : trimmed;
+  const afterUserIdx = withoutHost.indexOf(user);
+  if (afterUserIdx >= 0) {
+    withoutHost = withoutHost.slice(afterUserIdx + user.length).trim();
   }
+  const afterTtyIdx = withoutHost.indexOf(tty);
+  if (afterTtyIdx >= 0) {
+    withoutHost = withoutHost.slice(afterTtyIdx + tty.length).trim();
+  }
+  const loginTime = withoutHost ? withoutHost.slice(0, 32) : '-';
+  const key = `${user}|${tty}|${source}`;
+  return { key, user, tty, source, sourceIp, loginTime };
+}
+
+async function readWhoSessions(): Promise<LocalWhoSession[]> {
+  const now = Date.now();
+  if (cachedWhoSessions && now - cachedWhoSessions.fetchedAt < WHO_CACHE_TTL_MS) {
+    return cachedWhoSessions.sessions;
+  }
+  if (inFlightWhoPromise) {
+    return inFlightWhoPromise;
+  }
+  inFlightWhoPromise = (async () => {
+    try {
+      const { stdout } = await execFileAsync('who', [], {
+        timeout: 2500,
+        env: { ...process.env, LC_ALL: 'C' },
+      });
+      const sessions: LocalWhoSession[] = [];
+      for (const line of stdout.split('\n')) {
+        const parsed = parseWhoLine(line);
+        if (parsed) sessions.push(parsed);
+      }
+      cachedWhoSessions = { fetchedAt: Date.now(), sessions };
+      return sessions;
+    } catch {
+      return cachedWhoSessions?.sessions ?? [];
+    } finally {
+      inFlightWhoPromise = null;
+    }
+  })();
+  return inFlightWhoPromise;
+}
+
+export async function getLocalActiveWhoSessions(): Promise<
+  Array<{ user: string; tty: string; sourceIp: string; loginTime: string }>
+> {
+  const rows = await readWhoSessions();
+  return rows.map((r) => ({
+    user: r.user,
+    tty: r.tty,
+    sourceIp: r.sourceIp,
+    loginTime: r.loginTime,
+  }));
+}
+
+export interface RawAuthAuditSeedItem {
+  category: AuditLogItem['category'];
+  action: string;
+  user: string;
+  sourceIp: string;
+  description: string;
+  timestamp: string;
+}
+
+function parseLogLineTimestamp(line: string): string | null {
+  const isoMatch = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/);
+  if (isoMatch) {
+    const ms = Date.parse(isoMatch[1]);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  const sysMatch = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\b/);
+  if (sysMatch) {
+    const year = new Date().getFullYear();
+    const ms = Date.parse(`${sysMatch[1]} ${year}`);
+    if (Number.isFinite(ms)) {
+      const candidate = ms > Date.now() + 86_400_000 ? Date.parse(`${sysMatch[1]} ${year - 1}`) : ms;
+      if (Number.isFinite(candidate)) return new Date(candidate).toISOString();
+    }
+  }
+  return null;
+}
+
+export function extractAuthTimelineEventFromLine(line: string): RawAuthAuditSeedItem | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const ts = parseLogLineTimestamp(trimmed) || new Date().toISOString();
+  const detail = trimmed.slice(0, 360);
+
+  const sshMatch = trimmed.match(SSH_ACCEPTED_RE);
+  if (sshMatch) {
+    return {
+      category: 'auth',
+      action: 'server_login',
+      user: sshMatch[2].slice(0, 48),
+      sourceIp: sshMatch[3].slice(0, 64),
+      description: detail,
+      timestamp: ts,
+    };
+  }
+
+  const sudoMatch = trimmed.match(SUDO_CMD_RE);
+  if (sudoMatch) {
+    return {
+      category: 'system',
+      action: 'sudo_command',
+      user: sudoMatch[1].trim().slice(0, 48),
+      sourceIp: 'local',
+      description: detail,
+      timestamp: ts,
+    };
+  }
+
+  const failMatch =
+    trimmed.match(SSH_FAILED_RE) ||
+    trimmed.match(SSH_INVALID_USER_RE) ||
+    trimmed.match(SSH_MAX_AUTH_RE);
+  if (failMatch) {
+    return {
+      category: 'auth',
+      action: 'ssh_failed',
+      user: (failMatch[1] || 'unknown').trim().slice(0, 48),
+      sourceIp: (failMatch[2] || '').trim().slice(0, 64) || 'unknown',
+      description: detail,
+      timestamp: ts,
+    };
+  }
+
+  const userModMatch = trimmed.match(USER_MOD_RE);
+  if (userModMatch) {
+    return {
+      category: 'auth',
+      action: userModMatch[1],
+      user: 'root/sudo',
+      sourceIp: 'local',
+      description: detail,
+      timestamp: ts,
+    };
+  }
+
+  return null;
+}
+
+const pendingHistoricalAuthSeeds: RawAuthAuditSeedItem[] = [];
+export function drainPendingAuthAuditSeeds(): RawAuthAuditSeedItem[] {
+  if (pendingHistoricalAuthSeeds.length === 0) return [];
+  return pendingHistoricalAuthSeeds.splice(0, pendingHistoricalAuthSeeds.length);
 }
 
 function parseLoginLogLine(line: string): ServerLoginEvent | null {
@@ -111,7 +264,8 @@ function parseLoginLogLine(line: string): ServerLoginEvent | null {
         user,
         sourceIp,
         method: `SSH (${authMethod})`,
-        timestamp: new Date().toISOString(),
+        timestamp: parseLogLineTimestamp(line) || new Date().toISOString(),
+        detail: line.trim().slice(0, 360),
       };
     }
     return null;
@@ -125,7 +279,8 @@ function parseLoginLogLine(line: string): ServerLoginEvent | null {
         user,
         sourceIp: 'Console/TTY',
         method: 'Console Login',
-        timestamp: new Date().toISOString(),
+        timestamp: parseLogLineTimestamp(line) || new Date().toISOString(),
+        detail: line.trim().slice(0, 360),
       };
     }
   }
@@ -182,6 +337,8 @@ async function pollJournalLogins(): Promise<ServerLoginEvent[]> {
     const args = journalCursor
       ? [
           '--no-pager',
+          '-o',
+          'short-iso',
           '--show-cursor',
           '--after-cursor',
           journalCursor,
@@ -198,6 +355,8 @@ async function pollJournalLogins(): Promise<ServerLoginEvent[]> {
         ]
       : [
           '--no-pager',
+          '-o',
+          'short-iso',
           '--show-cursor',
           '--since',
           `@${journalLastSinceEpoch}`,
@@ -266,15 +425,21 @@ export async function initLocalLoginMonitor(): Promise<void> {
       const st = await fs.stat(logPath);
       if (st.isFile()) {
         logOffsets.set(logPath, st.size);
-        // One-time light tail scan (last 128 KB) to pre-populate recent failed SSH attempts
+        // One-time light tail scan (last 128 KB) to pre-populate recent failed SSH attempts & auth audit seeds
         const tailBytes = Math.min(128 * 1024, st.size);
         if (tailBytes > 0) {
           fh = await fs.open(logPath, 'r');
           const buf = Buffer.alloc(tailBytes);
           const { bytesRead } = await fh.read(buf, 0, tailBytes, st.size - tailBytes);
-          for (const ln of buf.toString('utf8', 0, bytesRead).split('\n')) {
+          const lines = buf.toString('utf8', 0, bytesRead).split('\n');
+          for (const ln of lines) {
             const failEv = parseFailedSshLine(ln, true);
             if (failEv) pendingFailedSsh.push(failEv);
+            const authSeed = extractAuthTimelineEventFromLine(ln);
+            if (authSeed) {
+              pendingHistoricalAuthSeeds.push(authSeed);
+              if (pendingHistoricalAuthSeeds.length > 40) pendingHistoricalAuthSeeds.shift();
+            }
           }
         }
       }
@@ -286,16 +451,37 @@ export async function initLocalLoginMonitor(): Promise<void> {
   }
 
   await initJournalCursor();
-  if (pendingFailedSsh.length === 0) {
+  if (pendingFailedSsh.length === 0 || pendingHistoricalAuthSeeds.length === 0) {
     try {
       const { stdout } = await execFileAsync(
         'journalctl',
-        ['-n', '150', '--no-pager', '-t', 'sshd', '-t', 'sshd-session', '-u', 'ssh', '-u', 'sshd'],
+        [
+          '-n',
+          '150',
+          '--no-pager',
+          '-o',
+          'short-iso',
+          '-t',
+          'sshd',
+          '-t',
+          'sshd-session',
+          '-t',
+          'sudo',
+          '-u',
+          'ssh',
+          '-u',
+          'sshd',
+        ],
         { timeout: 2500 }
       );
       for (const ln of stdout.split('\n')) {
         const failEv = parseFailedSshLine(ln, true);
-        if (failEv) pendingFailedSsh.push(failEv);
+        if (failEv && pendingFailedSsh.length < 150) pendingFailedSsh.push(failEv);
+        const authSeed = extractAuthTimelineEventFromLine(ln);
+        if (authSeed) {
+          pendingHistoricalAuthSeeds.push(authSeed);
+          if (pendingHistoricalAuthSeeds.length > 40) pendingHistoricalAuthSeeds.shift();
+        }
       }
     } catch {
       // journalctl unavailable
@@ -509,7 +695,8 @@ async function readAppendedLines(
 }
 
 function parseAuthActivityLine(line: string): HostActivityEvent | null {
-  const sudoMatch = line.match(SUDO_CMD_RE);
+  const trimmed = line.trim();
+  const sudoMatch = trimmed.match(SUDO_CMD_RE);
   if (sudoMatch) {
     const invoker = sudoMatch[1].trim().slice(0, 48);
     const targetUser = (sudoMatch[2] || 'root').trim().slice(0, 48);
@@ -519,13 +706,14 @@ function parseAuthActivityLine(line: string): HostActivityEvent | null {
         category: 'system',
         action: 'sudo_command',
         user: invoker,
-        description: `Menjalankan perintah sudo (as ${targetUser}): ${cmd}`,
+        sourceIp: 'local',
+        description: trimmed.length <= 360 ? trimmed : `Menjalankan perintah sudo (as ${targetUser}): ${cmd}`,
       };
     }
     return null;
   }
 
-  const userModMatch = line.match(USER_MOD_RE);
+  const userModMatch = trimmed.match(USER_MOD_RE);
   if (userModMatch) {
     const tool = userModMatch[1];
     const detail = userModMatch[2].trim().slice(0, 200);
@@ -534,7 +722,8 @@ function parseAuthActivityLine(line: string): HostActivityEvent | null {
         category: 'auth',
         action: tool,
         user: 'root/sudo',
-        description: `Perubahan akun/akses (${tool}): ${detail}`,
+        sourceIp: 'local',
+        description: trimmed.length <= 360 ? trimmed : `Perubahan akun/akses (${tool}): ${detail}`,
       };
     }
   }
@@ -615,6 +804,8 @@ export async function pollLocalActivityEvents(): Promise<HostActivityEvent[]> {
         'journalctl',
         [
           '--no-pager',
+          '-o',
+          'short-iso',
           '--show-cursor',
           '--after-cursor',
           activityJournalCursor,

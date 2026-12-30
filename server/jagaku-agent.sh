@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# jagaku-agent v2.6 (container health & docker cache monitor)
+# jagaku-agent v2.7 (hardened runtime dir, hidden auth header, clean PTY env)
+umask 077
 export LC_ALL=C
 export LANG=C
 
@@ -20,34 +21,73 @@ if [ -z "${BASE_URL:-}" ] || [ -z "${NODE_ID:-}" ] || [ -z "${TOKEN:-}" ]; then
   echo "[jagaku-agent] Error: BASE_URL, NODE_ID, atau TOKEN belum dikonfigurasi." >&2
   exit 1
 fi
+if ! [[ "$BASE_URL" =~ ^https?://[a-zA-Z0-9.:/_-]+$ ]]; then
+  echo "[jagaku-agent] Error: BASE_URL tidak valid." >&2
+  exit 1
+fi
+if ! [[ "$NODE_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]]; then
+  echo "[jagaku-agent] Error: NODE_ID tidak valid." >&2
+  exit 1
+fi
+if [[ "$TOKEN" =~ [$'\r\n\t\"\\'] ]]; then
+  echo "[jagaku-agent] Error: TOKEN mengandung karakter tidak valid." >&2
+  exit 1
+fi
+
 INGEST_URL="${BASE_URL}/api/cluster/ingest"
 ACK_URL="${BASE_URL}/api/cluster/ingest/ack"
 TERM_URL="${BASE_URL}/api/cluster/ingest/terminal"
-PAYLOAD_FILE="/tmp/jagaku-agent-payload-${NODE_ID}.json"
-RESP_FILE="/tmp/jagaku-agent-resp-${NODE_ID}.txt"
-STATE_FILE="/tmp/jagaku-state-${NODE_ID}.json"
-UPDATES_FILE="/tmp/jagaku-updates-${NODE_ID}.json"
-SMART_CACHE_FILE="/tmp/jagaku-smart-${NODE_ID}.json"
-PORTS_CACHE_FILE="/tmp/jagaku-ports-${NODE_ID}.json"
-PING_CACHE_FILE="/tmp/jagaku-ping-${NODE_ID}.json"
-PING_TARGET_FILE="/tmp/jagaku-ping-target-${NODE_ID}.txt"
-DOCKER_DF_CACHE_FILE="/tmp/jagaku-dockerdf-${NODE_ID}.json"
-TOOLS_CACHE_FILE="/tmp/jagaku-tools-${NODE_ID}.json"
-COMPOSE_PATHS_FILE="/tmp/jagaku-compose-paths-${NODE_ID}.json"
-TERM_PID_FILE="/tmp/jagaku-term-${NODE_ID}.pid"
-TERM_SID_FILE="/tmp/jagaku-term-${NODE_ID}.sid"
 
-send_shutdown_notice() {
-  HOST_NOW=$(hostname 2>/dev/null || echo "$NODE_ID")
-  HOST_NOW=$(printf '%s' "$HOST_NOW" | tr -d '"\\\r\n')
-  curl -s -m 3 -X POST "$INGEST_URL" \
+if [ -n "$CONFIG_FILE" ]; then
+  RUN_BASE="$(dirname "$CONFIG_FILE")/run"
+elif [ "$(id -u)" -eq 0 ]; then
+  RUN_BASE="/etc/jagaku-agent/run"
+else
+  RUN_BASE="${HOME}/.config/jagaku-agent/run"
+fi
+
+if ! mkdir -p "$RUN_BASE" 2>/dev/null || [ -L "$RUN_BASE" ]; then
+  RUN_BASE="$(mktemp -d "${TMPDIR:-/tmp}/jagaku-run.XXXXXX")"
+fi
+chmod 700 "$RUN_BASE" 2>/dev/null || true
+
+PAYLOAD_FILE="${RUN_BASE}/payload-${NODE_ID}.json"
+RESP_FILE="${RUN_BASE}/resp-${NODE_ID}.txt"
+ACK_FILE="${RUN_BASE}/ack-${NODE_ID}.json"
+STATE_FILE="${RUN_BASE}/state-${NODE_ID}.json"
+AUTH_OFF_FILE="${RUN_BASE}/auth-${NODE_ID}.json"
+UPDATES_FILE="${RUN_BASE}/updates-${NODE_ID}.json"
+SMART_CACHE_FILE="${RUN_BASE}/smart-${NODE_ID}.json"
+PORTS_CACHE_FILE="${RUN_BASE}/ports-${NODE_ID}.json"
+PING_CACHE_FILE="${RUN_BASE}/ping-${NODE_ID}.json"
+PING_TARGET_FILE="${RUN_BASE}/ping-target-${NODE_ID}.txt"
+DOCKER_DF_CACHE_FILE="${RUN_BASE}/dockerdf-${NODE_ID}.json"
+TOOLS_CACHE_FILE="${RUN_BASE}/tools-${NODE_ID}.json"
+COMPOSE_PATHS_FILE="${RUN_BASE}/compose-paths-${NODE_ID}.json"
+TERM_PID_FILE="${RUN_BASE}/term-${NODE_ID}.pid"
+TERM_SID_FILE="${RUN_BASE}/term-${NODE_ID}.sid"
+
+curl_post_file() {
+  local target_url="$1"
+  local body_file="$2"
+  local max_time="${3:-15}"
+  local out_file="${4:-/dev/null}"
+  printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -s -o "$out_file" -w "%{http_code}" -X POST "$target_url" \
+    --proto '=http,https' --max-redirs 0 --connect-timeout 5 -m "$max_time" \
+    -K - \
     -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36" \
     -H "Accept: application/json, text/plain, */*" \
     -H "Content-Type: application/json" \
     -H "X-Node-Id: $NODE_ID" \
-    -H "Authorization: Bearer $TOKEN" \
-    -d "{\"hostname\":\"$HOST_NOW\",\"cpuPercent\":0,\"memoryPercent\":0,\"storagePercent\":0,\"powerEvent\":\"shutting_down\"}" >/dev/null 2>&1 || true
-  rm -f "$PAYLOAD_FILE" "$RESP_FILE"
+    --data-binary @"$body_file" 2>/dev/null || echo "000"
+}
+
+send_shutdown_notice() {
+  HOST_NOW=$(hostname 2>/dev/null || echo "$NODE_ID")
+  HOST_NOW=$(printf '%s' "$HOST_NOW" | tr -d '"\\\r\n')
+  printf '{"hostname":"%s","cpuPercent":0,"memoryPercent":0,"storagePercent":0,"powerEvent":"shutting_down"}' "$HOST_NOW" > "$PAYLOAD_FILE"
+  curl_post_file "$INGEST_URL" "$PAYLOAD_FILE" 3 /dev/null >/dev/null || true
+  rm -f "$PAYLOAD_FILE" "$RESP_FILE" "$ACK_FILE"
   exit 0
 }
 trap send_shutdown_notice TERM INT HUP
@@ -57,6 +97,7 @@ while true; do
   if command -v python3 >/dev/null 2>&1; then
     M_NODE_ID="$NODE_ID" \
     M_STATE="$STATE_FILE" \
+    M_AUTH_OFF="$AUTH_OFF_FILE" \
     M_UPDATES="$UPDATES_FILE" \
     M_SMART_CACHE="$SMART_CACHE_FILE" \
     M_PORTS_CACHE="$PORTS_CACHE_FILE" \
@@ -67,18 +108,19 @@ while true; do
     M_COMPOSE_PATHS="$COMPOSE_PATHS_FILE" \
     M_OUT="$PAYLOAD_FILE" \
     python3 - << 'PYEOF' && BUILT_PY=1
-import datetime, glob, json, os, re, shutil, socket, subprocess, time
+import datetime, glob, ipaddress, json, os, re, shutil, socket, subprocess, time
 
 node_id = os.environ.get("M_NODE_ID", "node")
 state_file = os.environ["M_STATE"]
+auth_off_file = os.environ["M_AUTH_OFF"]
 updates_file = os.environ["M_UPDATES"]
-smart_cache_file = os.environ.get("M_SMART_CACHE", "/tmp/jagaku-smart.json")
-ports_cache_file = os.environ.get("M_PORTS_CACHE", "/tmp/jagaku-ports.json")
-ping_cache_file = os.environ.get("M_PING_CACHE", "/tmp/jagaku-ping.json")
-ping_target_file = os.environ.get("M_PING_TARGET", "/tmp/jagaku-ping-target.txt")
-docker_df_cache_file = os.environ.get("M_DOCKER_DF_CACHE", "/tmp/jagaku-dockerdf.json")
-tools_cache_file = os.environ.get("M_TOOLS_CACHE", "/tmp/jagaku-tools.json")
-compose_paths_file = os.environ.get("M_COMPOSE_PATHS", "/tmp/jagaku-compose-paths.json")
+smart_cache_file = os.environ["M_SMART_CACHE"]
+ports_cache_file = os.environ["M_PORTS_CACHE"]
+ping_cache_file = os.environ["M_PING_CACHE"]
+ping_target_file = os.environ["M_PING_TARGET"]
+docker_df_cache_file = os.environ["M_DOCKER_DF_CACHE"]
+tools_cache_file = os.environ["M_TOOLS_CACHE"]
+compose_paths_file = os.environ["M_COMPOSE_PATHS"]
 out_file = os.environ["M_OUT"]
 
 now = time.time()
@@ -495,20 +537,33 @@ if cached_heavy is not None:
   svc = cached_heavy.get("svc") or []
   tools = cached_heavy.get("tools") or {}
 else:
-  # Top active processes (RSS)
+  # Top active processes (CPU% + RSS)
   procs = []
   try:
-    ps_out = subprocess.check_output(["ps", "-eo", "pid=,stat=,nlwp=,rss=,comm=", "--sort=-rss"], env={**os.environ, "LC_ALL": "C"}, text=True, timeout=3)
-    for ln in ps_out.splitlines()[:15]:
-      cols = ln.split(None, 4)
-      if len(cols) >= 5:
-        procs.append({
-          "pid": int(cols[0]),
-          "state": cols[1][:2],
-          "threads": max(1, int(cols[2])),
-          "memoryMb": round(int(cols[3]) / 1024.0, 1),
-          "name": cols[4].strip()[:64],
-        })
+    ps_out = subprocess.check_output(["ps", "-eo", "pid=,stat=,nlwp=,%cpu=,rss=,comm=", "--sort=-%cpu"], env={**os.environ, "LC_ALL": "C"}, text=True, timeout=3)
+    parsed_procs = []
+    for ln in ps_out.splitlines():
+      cols = ln.split(None, 5)
+      if len(cols) >= 6:
+        try:
+          parsed_procs.append({
+            "pid": int(cols[0]),
+            "state": cols[1][:2],
+            "threads": max(1, int(cols[2])),
+            "cpuPercent": round(max(0.0, float(cols[3].replace(",", "."))), 2),
+            "memoryMb": round(int(cols[4]) / 1024.0, 1),
+            "name": cols[5].strip()[:64],
+          })
+        except Exception:
+          pass
+    top_cpu = sorted(parsed_procs, key=lambda x: (-x["cpuPercent"], -x["memoryMb"]))[:12]
+    top_mem = sorted(parsed_procs, key=lambda x: (-x["memoryMb"], -x["cpuPercent"]))[:15]
+    seen_pids = set()
+    for pr in top_cpu + top_mem:
+      if pr["pid"] not in seen_pids:
+        seen_pids.add(pr["pid"])
+        procs.append(pr)
+    procs = procs[:24]
   except Exception:
     pass
 
@@ -1225,11 +1280,14 @@ failed_ssh_events = []
 activity_events = []
 act_seen = set()
 
-def add_login_ev(usr, src_ip, mth):
+def add_login_ev(usr, src_ip, mth, detail=""):
   k = (usr.lower(), src_ip.lower())
   if usr and k not in login_seen:
     login_seen.add(k)
-    login_events.append({"user": usr[:48], "sourceIp": src_ip[:64], "method": mth[:48]})
+    item = {"user": usr[:48], "sourceIp": src_ip[:64], "method": mth[:48]}
+    if detail:
+      item["detail"] = detail[:320]
+    login_events.append(item)
 
 def add_act_ev(cat, act, usr, desc, src_ip=""):
   dk = (cat, act, usr.lower(), desc[:120])
@@ -1247,6 +1305,7 @@ tty_pam_re = re.compile(r"pam_unix\(login:session\):\s+session\s+opened\s+for\s+
 sudo_re = re.compile(r"sudo(?:\[\d+\])?:\s+([^\s:]+)\s*:.*?(?:USER=([^\s;]+)\s*;\s*)?COMMAND=(.+)$")
 usermod_re = re.compile(r"\b(useradd|usermod|userdel|groupadd|groupdel|passwd|chpasswd)\b(?:\[\d+\])?:\s+(.+)$")
 dpkg_re = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(install|upgrade|remove|purge)\s+(\S+)\s+(\S+)\s+(\S+)")
+fail_act_seen = set()
 
 def add_fail_ssh(ln, seed_only=False):
   fm = ssh_fail_re.search(ln)
@@ -1258,10 +1317,13 @@ def add_fail_ssh(ln, seed_only=False):
     ev = {"ip": ip, "user": usr}
     if seed_only:
       ev["seedOnly"] = True
+    elif ip not in fail_act_seen and len(fail_act_seen) < 5:
+      fail_act_seen.add(ip)
+      add_act_ev("auth", "ssh_failed", usr, ln.strip()[:320], ip)
     failed_ssh_events.append(ev)
   return True
 
-off_file = "/tmp/jagaku-auth-" + node_id + ".json"
+off_file = auth_off_file
 try:
   prev_off = json.load(open(off_file)) if os.path.isfile(off_file) else {}
 except Exception:
@@ -1272,11 +1334,12 @@ def parse_auth_act(ln):
   sm = sudo_re.search(ln)
   if sm:
     inv, tgt, cmd = sm.group(1).strip(), (sm.group(2) or "root").strip(), sm.group(3).strip()
-    add_act_ev("system", "sudo_command", inv, f"Menjalankan perintah sudo (as {tgt}): {cmd[:220]}")
+    desc_txt = ln.strip()[:320] if len(ln.strip()) > 0 else f"Menjalankan perintah sudo (as {tgt}): {cmd[:220]}"
+    add_act_ev("system", "sudo_command", inv, desc_txt, "local")
     return
   um = usermod_re.search(ln)
   if um:
-    add_act_ev("auth", um.group(1), "root/sudo", f"Perubahan akun/akses ({um.group(1)}): {um.group(2).strip()[:200]}")
+    add_act_ev("auth", um.group(1), "root/sudo", ln.strip()[:320], "local")
 
 for lp in ("/var/log/auth.log", "/var/log/secure"):
   if not os.path.isfile(lp): continue
@@ -1301,11 +1364,11 @@ for lp in ("/var/log/auth.log", "/var/log/secure"):
           continue
         m = ssh_acc_re.search(ln)
         if m:
-          add_login_ev(m.group(2), m.group(3), "SSH (" + m.group(1) + ")")
+          add_login_ev(m.group(2), m.group(3), "SSH (" + m.group(1) + ")", ln.strip())
         else:
           m2 = tty_pam_re.search(ln)
           if m2:
-            add_login_ev(m2.group(1), "Console/TTY", "Console Login")
+            add_login_ev(m2.group(1), "Console/TTY", "Console Login", ln.strip())
         parse_auth_act(ln)
   except Exception: pass
 
@@ -1332,11 +1395,11 @@ if shutil.which("journalctl"):
           continue
         m = ssh_acc_re.search(ln)
         if m:
-          add_login_ev(m.group(2), m.group(3), "SSH (" + m.group(1) + ")")
+          add_login_ev(m.group(2), m.group(3), "SSH (" + m.group(1) + ")", ln.strip())
           continue
         m2 = tty_pam_re.search(ln)
         if m2:
-          add_login_ev(m2.group(1), "Console/TTY", "Console Login")
+          add_login_ev(m2.group(1), "Console/TTY", "Console Login", ln.strip())
           continue
         m3 = ssh_pam_re.search(ln)
         if m3:
@@ -1353,7 +1416,7 @@ if shutil.which("journalctl"):
       cm2 = re.search(r"^--\s*cursor:\s*(.+)$", jr2.stdout or "", re.M)
       if cm2: next_off["act_journal_cursor"] = cm2.group(1).strip()
     else:
-      jr2 = subprocess.run(["journalctl", "--no-pager", "--show-cursor", "--after-cursor", str(acur), "-n", "50", "-t", "sudo", "-t", "useradd", "-t", "usermod", "-t", "userdel", "-t", "passwd"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3)
+      jr2 = subprocess.run(["journalctl", "--no-pager", "-o", "short-iso", "--show-cursor", "--after-cursor", str(acur), "-n", "50", "-t", "sudo", "-t", "useradd", "-t", "usermod", "-t", "userdel", "-t", "passwd"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3)
       jout2 = jr2.stdout or ""
       cm2 = re.search(r"^--\s*cursor:\s*(.+)$", jout2, re.M)
       if cm2: next_off["act_journal_cursor"] = cm2.group(1).strip()
@@ -1362,17 +1425,23 @@ if shutil.which("journalctl"):
           parse_auth_act(ln)
   except Exception: pass
 
+active_sessions = []
 if shutil.which("who"):
   try:
-    wr = subprocess.run(["who"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
+    wr = subprocess.run(["who"], env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
     cur_who = []
     for ln in (wr.stdout or "").splitlines():
-      pts = ln.strip().split()
+      s_ln = ln.strip()
+      pts = s_ln.split()
       if len(pts) < 2: continue
       u, tty = pts[0][:48], pts[1][:32]
-      hm = re.search(r"\(([^)]+)\)\s*$", ln.strip())
+      hm = re.search(r"\(([^)]+)\)\s*$", s_ln)
       src = hm.group(1)[:64] if hm else tty
+      src_ip = hm.group(1)[:64] if hm else "local"
+      tm_part = s_ln[:hm.start()].strip() if hm else s_ln
+      tm_part = re.sub(r"^\S+\s+\S+\s*", "", tm_part).strip()[:32] or "-"
       cur_who.append(f"{u}|{tty}|{src}")
+      active_sessions.append({"user": u, "tty": tty, "sourceIp": src_ip, "loginTime": tm_part})
     prev_who = prev_off.get("who_keys")
     if isinstance(prev_who, list):
       prev_set = set(prev_who)
@@ -1451,56 +1520,317 @@ for cf in cfg_files:
   except Exception: pass
 next_off["cfg_mtimes"] = next_cfg
 
+# Incremental Nginx & PM2 IP access & attack telemetry
+service_access_events = []
+try:
+  svc_off = prev_off.get("svc_off") if isinstance(prev_off.get("svc_off"), dict) else {}
+  next_svc_off = dict(svc_off)
+  susp_path_re = re.compile(r"(/\.env|/\.git|/\.svn|/\.hg|/wp-login\.php|/wp-admin|/wp-content/plugins|/xmlrpc\.php|/phpmyadmin|/pma\b|/adminer|/cgi-bin/|/boaform/|/actuator|/vendor/phpunit|/eval-stdin\.php|/shell\.php|/config\.php|/etc/passwd|/proc/self|\.\./\.\.|<script|%3cscript|union(?:\+|%20|\s)+select|sleep\(|benchmark\(|base64_decode|wget\s+http|curl\s+http)", re.I)
+  ansi_re = re.compile(r"\x1b\[[0-9;]*m")
+  ngx_acc_re = re.compile(r'^(\S+)\s+\S+\s+\S+\s+\[[^\]]+\]\s+"([A-Z]{2,10})\s+([^"\s]+)[^"]*"\s+(\d{3})\b(.*)$')
+  ngx_bad_re = re.compile(r'^(\S+)\s+\S+\s+\S+\s+\[[^\]]+\]\s+"[^"]*"\s+(\d{3})\b')
+  ngx_err_cli_re = re.compile(r"\bclient:\s*([^,\s]+)", re.I)
+  ngx_err_req_re = re.compile(r'\brequest:\s*"([A-Z]{2,10})\s+([^"\s]+)', re.I)
+  pm2_key_ip_re = re.compile(r'(?:"?(?:x-forwarded-for|cf-connecting-ip|x-real-ip|remoteAddress|remote_addr|clientIp|client_ip|ip)"?\s*[:=]\s*"?([0-9a-fA-F:.,\s\[\]]{7,90})"?)', re.I)
+  pm2_mapped_re = re.compile(r"::ffff:(\d{1,3}(?:\.\d{1,3}){3})", re.I)
+  pm2_v4_re = re.compile(r"(?<![\dv.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![\d.])")
+  pm2_req_re = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s\"'?#]*(?:\?[^\s\"']*)?)", re.I)
+  pm2_st_re = re.compile(r'(?:"(?:status|statusCode)":\s*(\d{3})|\bstatus[=:\s]+(\d{3}))\b', re.I)
+
+  def _norm_ip(raw_ip):
+    if not raw_ip or not isinstance(raw_ip, str): return None
+    s = raw_ip.strip().strip("\"'[]()<> ,;")
+    if not s: return None
+    bm = re.match(r"^\[([0-9a-fA-F:]+)\](?::\d+)?$", s)
+    if bm: s = bm.group(1)
+    elif re.match(r"^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$", s): s = s.split(":")[0]
+    if s.lower().startswith("::ffff:"): s = s[7:]
+    if "%" in s: s = s.split("%", 1)[0]
+    try:
+      ip_obj = ipaddress.ip_address(s)
+      if ip_obj.is_loopback or ip_obj.is_unspecified: return None
+      return str(ip_obj)[:64]
+    except Exception:
+      return None
+
+  _cf_nets = [ipaddress.ip_network(c) for c in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+    "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+  )]
+  _ts_nets = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+
+  def _is_proxy_ip(ip_obj):
+    return any(ip_obj in n for n in _cf_nets) or any(ip_obj in n for n in _ts_nets)
+
+  def _pick_ip(cands):
+    proxy_fb = None
+    priv_fb = None
+    for cand in cands:
+      if not cand: continue
+      for part in str(cand).split(","):
+        nip = _norm_ip(part)
+        if not nip: continue
+        try:
+          ip_obj = ipaddress.ip_address(nip)
+          if ip_obj.is_private:
+            if not priv_fb: priv_fb = nip
+            continue
+          if _is_proxy_ip(ip_obj):
+            if not proxy_fb: proxy_fb = nip
+            continue
+          return nip
+        except Exception:
+          pass
+    return proxy_fb or priv_fb
+
+  svc_files = []
+  seen_sf = set()
+  def _reg_sf(fp, src, svc, kind):
+    ap = os.path.normpath(fp)
+    if ap not in seen_sf and os.path.isfile(ap):
+      seen_sf.add(ap)
+      svc_files.append((ap, src, svc, kind))
+
+  _reg_sf("/var/log/nginx/access.log", "nginx", "nginx", "access")
+  _reg_sf("/var/log/nginx/error.log", "nginx", "nginx", "error")
+  ngx_confs = ["/etc/nginx/nginx.conf"]
+  for nd in ("/etc/nginx/sites-enabled", "/etc/nginx/conf.d", "/etc/nginx/vhost", "/etc/nginx/vhosts"):
+    if os.path.isdir(nd):
+      ngx_confs.extend([p for p in glob.glob(os.path.join(nd, "*"))[:40] if os.path.isfile(p)])
+  for ncf in ngx_confs:
+    if not os.path.isfile(ncf): continue
+    try:
+      for cln in open(ncf, "r", encoding="utf-8", errors="replace"):
+        st_ln = cln.split("#", 1)[0].strip()
+        am = re.match(r"^access_log\s+([^\s;]+)", st_ln, re.I)
+        if am and am.group(1) != "off" and am.group(1).startswith("/"):
+          _reg_sf(am.group(1), "nginx", os.path.basename(ncf).removesuffix(".conf") if hasattr(str, "removesuffix") else os.path.basename(ncf), "access")
+        em = re.match(r"^error_log\s+([^\s;]+)", st_ln, re.I)
+        if em and em.group(1) not in ("off", "stderr") and em.group(1).startswith("/"):
+          _reg_sf(em.group(1), "nginx", os.path.basename(ncf), "error")
+    except Exception:
+      pass
+
+  pm2_log_dirs = set(["/root/.pm2/logs", os.path.expanduser("~/.pm2/logs")])
+  for hd in glob.glob("/home/*/.pm2/logs")[:8]:
+    pm2_log_dirs.add(hd)
+  for pld in pm2_log_dirs:
+    if not os.path.isdir(pld): continue
+    for lf in sorted(glob.glob(os.path.join(pld, "*.log")))[:24]:
+      bn = os.path.basename(lf)
+      if bn.endswith("-out.log") or bn == "out.log":
+        sn = "pm2" if bn == "out.log" else re.sub(r"-\d+$", "", bn[:-8]) or "pm2"
+        _reg_sf(lf, "pm2", sn[:48], "access")
+      elif bn.endswith("-error.log") or bn == "error.log":
+        sn = "pm2" if bn == "error.log" else re.sub(r"-\d+$", "", bn[:-10]) or "pm2"
+        _reg_sf(lf, "pm2", sn[:48], "error")
+
+  svc_agg = {}
+  for fp, src, svc_name, kind in svc_files[:30]:
+    try:
+      st = os.stat(fp)
+      sz, ino = int(st.st_size), int(getattr(st, "st_ino", 0) or 0)
+      prev_info = svc_off.get(fp)
+      seed_only = False
+      jumped_midline = False
+      if not isinstance(prev_info, dict):
+        seed_only = True
+        pos = max(0, sz - 32768)
+        jumped_midline = pos > 0
+      else:
+        p_ino = int(prev_info.get("ino", 0) or 0)
+        p_off = int(prev_info.get("off", 0) or 0)
+        base_pos = 0 if (ino and p_ino and ino != p_ino) or sz < p_off else p_off
+        pos = max(base_pos, sz - 262144)
+        jumped_midline = pos > base_pos
+      next_svc_off[fp] = {"ino": ino, "off": sz}
+      if sz <= pos:
+        continue
+      with open(fp, "r", encoding="utf-8", errors="replace") as lf:
+        lf.seek(pos)
+        raw_chunk = lf.read(262144)
+      lines = [x for x in raw_chunk.splitlines() if x.strip()]
+      if jumped_midline and lines:
+        lines = lines[1:]
+      for ln in lines:
+        ip = meth = rpath = None
+        st_code = None
+        is_err = susp = False
+        if src == "nginx" and kind == "access":
+          ts_ln = ln.strip()
+          if ts_ln.startswith("{") and ts_ln.endswith("}"):
+            try:
+              jo = json.loads(ts_ln)
+              ip = _pick_ip([jo.get("http_cf_connecting_ip"), jo.get("cf_connecting_ip"), jo.get("http_true_client_ip"), jo.get("http_x_forwarded_for"), jo.get("x_forwarded_for"), jo.get("http_x_real_ip"), jo.get("x_real_ip"), jo.get("real_ip"), jo.get("client_ip"), jo.get("remote_addr"), jo.get("ip")])
+              if not ip: continue
+              sc = int(jo.get("status") or jo.get("http_status") or 0)
+              if 100 <= sc < 600: st_code = sc
+              rstr = str(jo.get("request") or "")
+              rp = rstr.split()
+              meth = str(jo.get("request_method") or (rp[0] if rp else "")).upper()[:12] or None
+              rpath = str(jo.get("request_uri") or jo.get("uri") or (rp[1] if len(rp) > 1 else ""))[:180] or None
+              susp = bool(susp_path_re.search((rpath or "") + " " + rstr))
+              is_err = (st_code is not None and st_code >= 400) or susp
+            except Exception:
+              ip = None
+          if ip is None:
+            m = ngx_acc_re.match(ts_ln)
+            if m:
+              raw_ip, meth, rpath, sc_s, rest = m.group(1), m.group(2)[:12], m.group(3)[:180], int(m.group(4)), m.group(5)
+              st_code = sc_s
+              extras = [xm.group(1) for xm in re.finditer(r'"([0-9a-fA-F:.,\s\[\]]{7,140})"', rest or "")]
+              extras.extend([km.group(1) for km in re.finditer(r'\b(?:cf-connecting-ip|x-forwarded-for|x-real-ip|true-client-ip)=([^\s;]+)', rest or "", re.I)])
+              ip = _pick_ip(extras + [raw_ip])
+              if not ip: continue
+              susp = bool(susp_path_re.search(rpath + " " + (rest or "")))
+              is_err = st_code >= 400 or susp
+            else:
+              mb = ngx_bad_re.match(ts_ln)
+              if not mb: continue
+              ip = _pick_ip([mb.group(1)])
+              if not ip: continue
+              st_code = int(mb.group(2))
+              is_err = st_code >= 400
+              susp = st_code in (400, 403, 444)
+        elif src == "nginx":
+          cm = ngx_err_cli_re.search(ln)
+          if not cm: continue
+          ip = _pick_ip([cm.group(1)])
+          if not ip: continue
+          rm = ngx_err_req_re.search(ln)
+          if rm:
+            meth, rpath = rm.group(1).upper()[:12], rm.group(2)[:180]
+          is_err = True
+          susp = bool(susp_path_re.search((rpath or "") + " " + ln))
+        else:
+          body = ansi_re.sub("", ln).strip()
+          body = re.sub(r"^\[[^\]]{1,64}\]\s*", "", body)
+          body = re.sub(r"^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s*[:|-]?\s*", "", body)
+          cf_cands, xff_cands, gen_cands = [], [], []
+          for km in re.finditer(r'(?:"?(cf-connecting-ip|true-client-ip|x-forwarded-for|x-real-ip|remoteAddress|remote_addr|clientIp|client_ip|ip)"?\s*[:=]\s*"?([0-9a-fA-F:.,\s\[\]]{7,90})"?)', body, re.I):
+            kl = km.group(1).lower()
+            if kl in ("cf-connecting-ip", "true-client-ip"): cf_cands.append(km.group(2))
+            elif kl in ("x-forwarded-for", "x-real-ip"): xff_cands.append(km.group(2))
+            else: gen_cands.append(km.group(2))
+          gen_cands.extend([mm.group(1) for mm in pm2_mapped_re.finditer(body)])
+          gen_cands.extend([vm.group(1) for vm in pm2_v4_re.finditer(body)])
+          ip = _pick_ip(cf_cands + xff_cands + gen_cands)
+          if not ip: continue
+          rm = pm2_req_re.search(body)
+          if rm:
+            meth, rpath = rm.group(1).upper()[:12], rm.group(2)[:180]
+          sm = pm2_st_re.search(body)
+          if sm:
+            sc = int(sm.group(1) or sm.group(2))
+            if 100 <= sc < 600: st_code = sc
+          susp = bool(susp_path_re.search((rpath or "") + " " + body))
+          is_err = (kind == "error") or (st_code is not None and st_code >= 400) or susp
+        ak = (src, svc_name, ip, seed_only)
+        rec = svc_agg.get(ak)
+        if not rec:
+          rec = {"source": src, "service": svc_name, "ip": ip, "count": 1, "errorCount": 1 if is_err else 0, "suspiciousCount": 1 if susp else 0, "seedOnly": seed_only}
+          svc_agg[ak] = rec
+        else:
+          rec["count"] += 1
+          if is_err: rec["errorCount"] += 1
+          if susp: rec["suspiciousCount"] += 1
+        if meth: rec["lastMethod"] = meth
+        if rpath: rec["lastPath"] = rpath
+        if st_code is not None: rec["lastStatus"] = st_code
+    except Exception:
+      pass
+  next_off["svc_off"] = next_svc_off
+  service_access_events = sorted(svc_agg.values(), key=lambda x: (-x["suspiciousCount"], -x["count"]))[:150]
+except Exception:
+  service_access_events = []
+
 try:
   json.dump(next_off, open(off_file, "w"))
 except Exception: pass
 
-# Listening Ports via ss (cached 60 seconds to keep CPU near zero)
+# Listening Ports & Active Sockets via ss -tunapH (cached 10 seconds to keep CPU near zero)
 listening_ports = []
+socket_connections = []
+total_sockets = 0
 try:
   need_ports = True
   if os.path.isfile(ports_cache_file):
     try:
       st_p = os.stat(ports_cache_file)
-      if now - st_p.st_mtime < 60:
+      if now - st_p.st_mtime < 10:
         cp = json.load(open(ports_cache_file, "r", encoding="utf-8"))
-        if isinstance(cp, list):
-          listening_ports = cp
+        if isinstance(cp, dict) and isinstance(cp.get("ports"), list):
+          listening_ports = cp.get("ports") or []
+          socket_connections = cp.get("sockets") or []
+          total_sockets = int(cp.get("total") or len(socket_connections))
           need_ports = False
     except Exception:
       pass
   if need_ports:
     seen_p = set()
+    raw_socks = []
     ss_bin = shutil.which("ss")
     if ss_bin:
-      sp = subprocess.run([ss_bin, "-tulnpH"], env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3)
+      sp = subprocess.run([ss_bin, "-tunapH"], env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3)
       for ln in (sp.stdout or "").splitlines():
         cols = ln.strip().split()
-        if len(cols) < 5: continue
-        proto = "udp" if cols[0].lower().startswith("udp") else "tcp"
+        if len(cols) < 6: continue
+        proto_up = "UDP" if cols[0].lower().startswith("udp") else "TCP"
+        proto = "udp" if proto_up == "UDP" else "tcp"
+        state_st = cols[1].upper()[:20]
         ap = cols[4].strip()
-        lc = ap.rfind(":")
-        if lc <= 0: continue
-        try:
-          port_num = int(ap[lc+1:])
-        except Exception:
-          continue
-        if port_num <= 0 or port_num > 65535: continue
-        addr = ap[:lc].strip("[]").split("%")[0] or "*"
+        rp = cols[5].strip()
         pm = re.search(r'users:\(\("([^"]+)"', ln)
-        proc_name = pm.group(1)[:48] if pm else ""
-        k = (proto, addr, port_num)
-        if k in seen_p: continue
-        seen_p.add(k)
-        is_pub = not (addr == "127.0.0.1" or addr.startswith("127.") or addr == "::1" or addr == "localhost")
-        entry = {"protocol": proto, "address": addr[:64], "port": port_num, "exposedPublic": is_pub}
-        if proc_name: entry["process"] = proc_name
-        listening_ports.append(entry)
+        proc_name = pm.group(1)[:48] if pm else "-"
+        r_host = rp
+        if r_host.startswith("[") and "]" in r_host:
+          r_host = r_host[1:r_host.find("]")]
+        else:
+          rlc = r_host.rfind(":")
+          if rlc > 0: r_host = r_host[:rlc]
+        if r_host.lower().startswith("::ffff:"): r_host = r_host[7:]
+        r_host = r_host.split("%", 1)[0].strip()
+        if r_host in ("*", "0.0.0.0", "::", ""): r_host = ""
+        raw_socks.append({
+          "proto": proto_up,
+          "state": state_st,
+          "localAddress": ap[:80],
+          "remoteAddress": rp[:80],
+          "remoteIp": r_host[:64],
+          "process": proc_name,
+        })
+        if state_st in ("LISTEN", "UNCONN"):
+          lc = ap.rfind(":")
+          if lc > 0:
+            try:
+              port_num = int(ap[lc+1:])
+              if 0 < port_num <= 65535:
+                addr = ap[:lc].strip("[]").split("%")[0] or "*"
+                k = (proto, addr, port_num)
+                if k not in seen_p:
+                  seen_p.add(k)
+                  is_pub = not (addr == "127.0.0.1" or addr.startswith("127.") or addr == "::1" or addr == "localhost")
+                  entry = {"protocol": proto, "address": addr[:64], "port": port_num, "exposedPublic": is_pub}
+                  if proc_name and proc_name != "-": entry["process"] = proc_name
+                  listening_ports.append(entry)
+            except Exception:
+              pass
+    total_sockets = len(raw_socks)
+    def _sock_prio(s):
+      st = s["state"]
+      if st in ("ESTAB", "SYN-RECV"): return 0
+      if st in ("LISTEN", "UNCONN"): return 1
+      return 2
+    socket_connections = sorted(raw_socks, key=_sock_prio)[:100]
     listening_ports.sort(key=lambda x: (0 if x.get("exposedPublic") else 1, x.get("port", 0), x.get("protocol", "tcp")))
     listening_ports = listening_ports[:45]
     try:
       with open(ports_cache_file, "w", encoding="utf-8") as pf:
-        json.dump(listening_ports, pf)
+        json.dump({"ports": listening_ports, "sockets": socket_connections, "total": total_sockets}, pf)
     except Exception:
       pass
 except Exception:
@@ -1742,8 +2072,12 @@ payload = {
   "battery": bat_info,
   "shutdownScheduled": bool(sched_shut),
   "loginEvents": login_events[:5],
+  "activeSessions": active_sessions[:40],
   "failedSshEvents": failed_ssh_events[:150],
+  "serviceAccessEvents": service_access_events[:150],
   "listeningPorts": listening_ports,
+  "socketConnections": socket_connections[:100],
+  "totalSockets": total_sockets,
   "activityEvents": activity_events[:25],
   "processes": procs,
   "systemUpdates": sys_updates,
@@ -1779,13 +2113,7 @@ PYEOF
   fi
 
   RESP=""
-  HTTP_CODE=$(curl -s -o "$RESP_FILE" -w "%{http_code}" -X POST "$INGEST_URL" \
-    -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36" \
-    -H "Accept: application/json, text/plain, */*" \
-    -H "Content-Type: application/json" \
-    -H "X-Node-Id: $NODE_ID" \
-    -H "Authorization: Bearer $TOKEN" \
-    --data-binary @"$PAYLOAD_FILE" 2>/dev/null || echo "000")
+  HTTP_CODE=$(curl_post_file "$INGEST_URL" "$PAYLOAD_FILE" 15 "$RESP_FILE")
 
   if [ "$HTTP_CODE" = "200" ]; then
     RESP=$(cat "$RESP_FILE" 2>/dev/null || echo "")
@@ -1807,15 +2135,16 @@ PYEOF
 import datetime, json, os, re, shutil, subprocess
 try:
   data = json.loads(os.environ.get("RESP_JSON", "{}"))
-  updates_file = os.environ.get("M_UPDATES", "/tmp/jagaku-updates.json")
-  compose_paths_file = os.environ.get("M_COMPOSE_PATHS", "/tmp/jagaku-compose-paths.json")
-  ping_target_file = os.environ.get("M_PING_TARGET", "/tmp/jagaku-ping-target.txt")
-  docker_df_cache_file = os.environ.get("M_DOCKER_DF_CACHE", "/tmp/jagaku-dockerdf.json")
+  updates_file = os.environ["M_UPDATES"]
+  compose_paths_file = os.environ["M_COMPOSE_PATHS"]
+  ping_target_file = os.environ["M_PING_TARGET"]
+  docker_df_cache_file = os.environ["M_DOCKER_DF_CACHE"]
   if isinstance(data.get("pingTarget"), str):
     try:
       pt_val = data["pingTarget"].strip()
-      with open(ping_target_file, "w", encoding="utf-8") as ptf:
-        ptf.write(pt_val)
+      if not pt_val or (not pt_val.startswith("-") and re.match(r"^[a-zA-Z0-9][a-zA-Z0-9.:-]{0,119}$", pt_val)):
+        with open(ping_target_file, "w", encoding="utf-8") as ptf:
+          ptf.write(pt_val)
     except Exception:
       pass
   if isinstance(data.get("dockerComposePaths"), list):
@@ -1956,20 +2285,18 @@ PYEOF
 )
     if [ -n "$ACK_BODY" ]; then
       rm -f "$TOOLS_CACHE_FILE" "$DOCKER_DF_CACHE_FILE"
-      curl -s -X POST "$ACK_URL" \
-        -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36" \
-        -H "Accept: application/json, text/plain, */*" \
-        -H "Content-Type: application/json" \
-        -H "X-Node-Id: $NODE_ID" \
-        -H "Authorization: Bearer $TOKEN" \
-        -d "$ACK_BODY" >/dev/null 2>&1 || true
+      printf '%s' "$ACK_BODY" > "$ACK_FILE"
+      curl_post_file "$ACK_URL" "$ACK_FILE" 15 /dev/null >/dev/null || true
+      rm -f "$ACK_FILE"
     fi
 
     TERM_SID=$(RESP_JSON="$RESP" python3 - << 'PYEOF'
-import json, os
+import json, os, re
 try:
   d = json.loads(os.environ.get("RESP_JSON", "{}"))
-  print(str(d.get("terminalSessionId") or "").strip())
+  sid = str(d.get("terminalSessionId") or "").strip()
+  if re.match(r"^[a-zA-Z0-9._-]{8,64}$", sid):
+    print(sid)
 except Exception:
   pass
 PYEOF
@@ -1992,11 +2319,18 @@ PYEOF
           TERM_URL="$TERM_URL" NODE_ID="$NODE_ID" TOKEN="$TOKEN" TERM_SID="$TERM_SID" TERM_PID_FILE="$TERM_PID_FILE" python3 - << 'PTYPEOF'
 import base64, fcntl, json, os, pty, select, signal, struct, termios, time, urllib.request, urllib.error
 
-term_url = os.environ["TERM_URL"]
-node_id = os.environ["NODE_ID"]
-token = os.environ["TOKEN"]
-session_id = os.environ["TERM_SID"]
-pid_file = os.environ["TERM_PID_FILE"]
+term_url = os.environ.pop("TERM_URL")
+node_id = os.environ.pop("NODE_ID")
+token = os.environ.pop("TOKEN")
+session_id = os.environ.pop("TERM_SID")
+pid_file = os.environ.pop("TERM_PID_FILE")
+os.environ.pop("JAGAKU_CONFIG_FILE", None)
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self, req, fp, code, msg, headers, newurl):
+    return None
+
+_opener = urllib.request.build_opener(_NoRedirectHandler())
 
 with open(pid_file, "w") as pf:
   pf.write(str(os.getpid()))
@@ -2039,7 +2373,7 @@ def post_exchange(out_b64="", exited=False, exit_code=0):
     "X-Node-Id": node_id,
     "Authorization": "Bearer " + token,
   })
-  with urllib.request.urlopen(req, timeout=8) as r:
+  with _opener.open(req, timeout=8) as r:
     return json.loads(r.read().decode("utf-8"))
 
 alive = True

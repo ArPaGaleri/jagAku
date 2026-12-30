@@ -69,8 +69,11 @@ import {
   unsubscribeFromPwaPush,
 } from '../utils/pwaPush';
 import { TelemetryAreaChart } from './Charts';
+import { AuthAuditView } from './AuthAuditView';
 import { ClusterDockerView } from './ClusterDockerView';
 import { IncidentsView } from './IncidentsView';
+import { NetworkDefenseView } from './NetworkDefenseView';
+import { ProcessDefenseView } from './ProcessDefenseView';
 import { SecurityControlsPanel } from './SecurityControlsPanel';
 import { ServerConfigView } from './ServerConfigView';
 import { TerminalView } from './TerminalView';
@@ -102,6 +105,9 @@ export type MonitorSubTab =
   | 'nginx'
   | 'pm2'
   | 'incidents'
+  | 'auth-audit'
+  | 'network-ports'
+  | 'process-db'
   | 'alerts';
 type HubViewMode = 'table' | 'grid';
 type SortKey = 'name' | 'cpu' | 'memory' | 'disk' | 'network' | 'load' | 'status';
@@ -307,6 +313,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
   const [hubSearch, setHubSearch] = useState('');
   const [hubFilter, setHubFilter] = useState<'all' | 'online' | 'alert' | 'offline'>('all');
   const [alertHistoryFilter, setAlertHistoryFilter] = useState<'all' | 'login' | 'resource'>('all');
+  const [serviceIpFilter, setServiceIpFilter] = useState<'all' | 'nginx' | 'pm2'>('all');
   const [hubView, setHubView] = useState<HubViewMode>(() => {
     try {
       const saved = localStorage.getItem('jagaku_hub_view');
@@ -1523,21 +1530,25 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
     <div className="space-y-6 min-w-0">
       {/* Header + Segmented View Controls */}
       <div className="space-y-4">
-        <div>
-          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-zinc-950 dark:text-zinc-50 leading-snug">
-            {pick('Hub Monitor Multi-Server', 'Multi-Server Monitor Hub')}
-          </h1>
-          <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 font-mono tabular-nums">
-            {pick(
-              `${onlineCount}/${clusterNodes.length} Server Online · ${warningOrCritCount} Peringatan Batas · ${
-                alertConfig?.enabled ? 'Notifikasi Telegram Aktif' : 'Notifikasi Telegram Nonaktif'
-              }`,
-              `${onlineCount}/${clusterNodes.length} Servers Online · ${warningOrCritCount} Threshold Alerts · ${
-                alertConfig?.enabled ? 'Telegram Alerts Enabled' : 'Telegram Alerts Disabled'
-              }`
-            )}
-          </p>
-        </div>
+        {subTab !== 'auth-audit' &&
+          subTab !== 'network-ports' &&
+          subTab !== 'process-db' && (
+            <div>
+              <h1 className="font-display text-xl sm:text-2xl font-extrabold text-zinc-950 dark:text-zinc-50 leading-snug">
+                {pick('Hub Monitor Multi-Server', 'Multi-Server Monitor Hub')}
+              </h1>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1 font-mono tabular-nums">
+                {pick(
+                  `${onlineCount}/${clusterNodes.length} Server Online · ${warningOrCritCount} Peringatan Batas · ${
+                    alertConfig?.enabled ? 'Notifikasi Telegram Aktif' : 'Notifikasi Telegram Nonaktif'
+                  }`,
+                  `${onlineCount}/${clusterNodes.length} Servers Online · ${warningOrCritCount} Threshold Alerts · ${
+                    alertConfig?.enabled ? 'Telegram Alerts Enabled' : 'Telegram Alerts Disabled'
+                  }`
+                )}
+              </p>
+            </div>
+          )}
 
         {alertConfig?.maintenance?.active && alertConfig.maintenance.until && (
           <div className="px-4 py-3 rounded-xl bg-amber-100/90 dark:bg-amber-950/50 border-2 border-amber-500/70 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1567,103 +1578,107 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
-          <div className="w-full min-w-0 sm:w-auto overflow-x-auto max-w-full pb-1 scrollbar-none">
-            <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-[#18191e] border-2 border-zinc-900 dark:border-zinc-700 rounded-xl shadow-[2px_2px_0px_#18181b]">
+        {subTab !== 'auth-audit' &&
+          subTab !== 'network-ports' &&
+          subTab !== 'process-db' && (
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+              <div className="w-full min-w-0 sm:w-auto overflow-x-auto max-w-full pb-1 scrollbar-none">
+                <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-[#18191e] border-2 border-zinc-900 dark:border-zinc-700 rounded-xl shadow-[2px_2px_0px_#18181b]">
+                  <button
+                    type="button"
+                    onClick={() => selectSubTab('cluster')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      subTab === 'cluster'
+                        ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                    }`}
+                  >
+                    <Server className="w-3.5 h-3.5" />
+                    <span>
+                      {pick('Semua Server', 'All Servers')} ({clusterNodes.length})
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSubTab('telemetry')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      subTab === 'telemetry'
+                        ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>{pick('Detail Sistem', 'System Details')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSubTab('docker')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      subTab === 'docker'
+                        ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                    }`}
+                  >
+                    <Box className="w-3.5 h-3.5" />
+                    <span>
+                      {pick('Docker & Containers', 'Docker & Containers')} (
+                      {clusterNodes.reduce(
+                        (sum, n) =>
+                          sum + (n.metrics?.containers?.filter((c) => c.status === 'running').length ?? 0),
+                        0
+                      )}
+                      )
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSubTab('nginx')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      subTab === 'nginx'
+                        ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                    }`}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>{pick('Nginx Server', 'Nginx Server')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSubTab('pm2')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      subTab === 'pm2'
+                        ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                    }`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span>{pick('PM2 Services', 'PM2 Services')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSubTab('terminal')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      subTab === 'terminal'
+                        ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
+                        : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
+                    }`}
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    <span>Terminal</span>
+                  </button>
+                </div>
+              </div>
+
               <button
                 type="button"
-                onClick={() => selectSubTab('cluster')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'cluster'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
+                onClick={() => setShowAddModal(true)}
+                className="neo-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap w-full sm:w-auto"
               >
-                <Server className="w-3.5 h-3.5" />
-                <span>
-                  {pick('Semua Server', 'All Servers')} ({clusterNodes.length})
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('telemetry')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'telemetry'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5" />
-                <span>{pick('Detail Sistem', 'System Details')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('docker')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'docker'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <Box className="w-3.5 h-3.5" />
-                <span>
-                  {pick('Docker & Containers', 'Docker & Containers')} (
-                  {clusterNodes.reduce(
-                    (sum, n) =>
-                      sum + (n.metrics?.containers?.filter((c) => c.status === 'running').length ?? 0),
-                    0
-                  )}
-                  )
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('nginx')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'nginx'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <FileCode2 className="w-3.5 h-3.5" />
-                <span>{pick('Nginx Server', 'Nginx Server')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('pm2')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'pm2'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <Cpu className="w-3.5 h-3.5" />
-                <span>{pick('PM2 Services', 'PM2 Services')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectSubTab('terminal')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'terminal'
-                    ? 'bg-[#F5C518] text-zinc-950 border border-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-                }`}
-              >
-                <Terminal className="w-3.5 h-3.5" />
-                <span>Terminal</span>
+                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>{pick('Tambah Server', 'Add Server')}</span>
               </button>
             </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAddModal(true)}
-            className="neo-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap w-full sm:w-auto"
-          >
-            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>{pick('Tambah Server', 'Add Server')}</span>
-          </button>
-        </div>
+          )}
       </div>
 
       {tgFeedback && (
@@ -4641,6 +4656,269 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
             );
           })()}
 
+          {/* Security: Nginx & PM2 Client IP Access Monitoring & Attack Detection */}
+          {(() => {
+            const sec = activeMetrics?.security;
+            const allServiceIps = sec?.topServiceAccessIps ?? [];
+            const filteredServiceIps =
+              serviceIpFilter === 'all'
+                ? allServiceIps
+                : allServiceIps.filter((item) => item.source === serviceIpFilter);
+            const nginx15m = sec?.nginxAccess15mCount ?? 0;
+            const pm215m = sec?.pm2Access15mCount ?? 0;
+            const attackDetected = Boolean(sec?.serviceAttackDetected);
+            const hasProxyIpsOnly = allServiceIps.some((item) => Boolean(item.proxyOrigin));
+
+            return (
+              <div className="neo-card rounded-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Globe className="w-4 h-4 text-[#F5C518]" />
+                    <h2 className="text-base font-extrabold text-zinc-950 dark:text-zinc-50">
+                      Monitoring IP Akses Nginx &amp; PM2
+                    </h2>
+                    {sec ? (
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                          attackDetected
+                            ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-400/60'
+                            : allServiceIps.length > 0
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-400/60'
+                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700'
+                        }`}
+                      >
+                        {attackDetected
+                          ? 'Indikasi Serangan / Akses Berlebih'
+                          : allServiceIps.length > 0
+                          ? 'Aktif Memantau'
+                          : 'Belum Ada Trafik'}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-mono text-zinc-500">
+                        Menunggu Telemetri Node
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 tabular-nums">
+                      Nginx 15m: <strong>{nginx15m}</strong>
+                    </span>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 tabular-nums">
+                      PM2 15m: <strong>{pm215m}</strong>
+                    </span>
+                    <div className="flex items-center gap-1 p-0.5 bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-[11px] font-bold">
+                      {(['all', 'nginx', 'pm2'] as const).map((kind) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          onClick={() => setServiceIpFilter(kind)}
+                          className={`px-2 py-0.5 rounded-md transition-colors ${
+                            serviceIpFilter === kind
+                              ? 'bg-[#F5C518] text-zinc-950'
+                              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                          }`}
+                        >
+                          {kind === 'all' ? 'Semua' : kind === 'nginx' ? 'Nginx' : 'PM2'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {hasProxyIpsOnly && (
+                  <div className="px-5 py-2.5 bg-amber-50/90 dark:bg-amber-950/30 border-b border-amber-300/60 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      Terdeteksi IP proxy <strong>Cloudflare / Tailscale</strong> di log. Agar log mencatat
+                      IP asli pengunjung (bukan IP edge Cloudflare/Tailscale), aktifkan{' '}
+                      <code className="px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 font-mono">
+                        real_ip_header CF-Connecting-IP;
+                      </code>{' '}
+                      beserta daftar{' '}
+                      <code className="px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 font-mono">
+                        set_real_ip_from
+                      </code>{' '}
+                      di Nginx. Tombol blokir otomatis dinonaktifkan untuk IP proxy agar tunnel tidak terputus.
+                    </span>
+                  </div>
+                )}
+
+                <div className="overflow-x-auto max-h-[320px] overflow-y-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-white dark:bg-zinc-900 z-10">
+                      <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
+                        <th className="py-2.5 px-4">IP Pengakses</th>
+                        <th className="py-2.5 px-3">Layanan</th>
+                        <th className="py-2.5 px-3 text-right">1m / 15m / 24j</th>
+                        <th className="py-2.5 px-3 text-right">Error / Probe</th>
+                        <th className="py-2.5 px-3">Target Terakhir</th>
+                        <th className="py-2.5 px-4 text-right">Status &amp; Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800 tabular-nums">
+                      {filteredServiceIps.map((item) => {
+                        const alreadyBlocked = Boolean(fwStatus?.blockedIps?.includes(item.ip));
+                        const isBlocking = fwBusyKey === `block:${item.ip}`;
+                        const isProxy = Boolean(item.proxyOrigin);
+                        return (
+                          <tr
+                            key={`${item.source}-${item.ip}`}
+                            className={
+                              item.flagged
+                                ? 'bg-red-50/70 dark:bg-red-950/20 hover:bg-red-100/60 dark:hover:bg-red-950/30'
+                                : 'hover:bg-[#FAF9F6] dark:hover:bg-zinc-800/40'
+                            }
+                          >
+                            <td className="py-2.5 px-4 font-mono">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-zinc-950 dark:text-zinc-100">
+                                  {item.ip}
+                                </span>
+                                {item.proxyOrigin && (
+                                  <span
+                                    title="IP ini milik proxy Cloudflare/Tailscale karena Nginx/PM2 belum mencatat Real-IP"
+                                    className="text-[9px] font-sans font-bold px-1.5 py-0.2 rounded border bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-400/60"
+                                  >
+                                    Via {item.proxyOrigin === 'cloudflare' ? 'Cloudflare' : 'Tailscale'}
+                                  </span>
+                                )}
+                              </div>
+                              {item.lastSeenAt && (
+                                <div className="text-[10px] text-zinc-500">
+                                  {formatTimeInTz(item.lastSeenAt, tgTimezone)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`inline-block font-mono text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded border ${
+                                  item.source === 'nginx'
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-400/50'
+                                    : 'bg-indigo-100 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-300 border-indigo-400/50'
+                                }`}
+                              >
+                                {item.source}
+                              </span>
+                              {item.service && item.service !== item.source && (
+                                <span className="ml-1.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-400">
+                                  {item.service}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              <span
+                                className={`font-bold ${
+                                  item.burstCount >= 45
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-zinc-950 dark:text-zinc-100'
+                                }`}
+                              >
+                                {item.burstCount}
+                              </span>
+                              <span className="text-zinc-400"> / </span>
+                              <span className="font-bold">{item.recentCount}</span>
+                              <span className="text-zinc-400"> / </span>
+                              <span className="text-zinc-500">{item.count}</span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              <span
+                                className={
+                                  item.errorCount > 0
+                                    ? 'text-amber-700 dark:text-amber-400 font-bold'
+                                    : 'text-zinc-400'
+                                }
+                              >
+                                {item.errorCount} err
+                              </span>
+                              {item.suspiciousCount > 0 && (
+                                <span className="ml-1 text-red-600 dark:text-red-400 font-bold">
+                                  · {item.suspiciousCount} probe
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] max-w-[220px] truncate text-zinc-700 dark:text-zinc-300">
+                              {item.lastMethod || item.lastPath ? (
+                                <span
+                                  title={`${item.lastMethod ?? ''} ${item.lastPath ?? ''} ${
+                                    item.lastStatus ?? ''
+                                  }`.trim()}
+                                >
+                                  {item.lastMethod ? `${item.lastMethod} ` : ''}
+                                  {item.lastPath ?? '—'}
+                                  {item.lastStatus ? ` (${item.lastStatus})` : ''}
+                                </span>
+                              ) : (
+                                <span className="text-zinc-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                                {item.flagged && item.attackReasons?.length ? (
+                                  <span
+                                    title={item.attackReasons.join(' · ')}
+                                    className="text-[10px] font-bold px-2 py-0.5 rounded border bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-400/60"
+                                  >
+                                    {item.attackReasons[0]}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700">
+                                    Normal
+                                  </span>
+                                )}
+                                {selectedNode?.isLocal && (
+                                  <button
+                                    type="button"
+                                    disabled={alreadyBlocked || isBlocking || isProxy}
+                                    onClick={() => void handleBlockIp(item.ip, 'auto')}
+                                    title={
+                                      isProxy
+                                        ? 'IP proxy Cloudflare/Tailscale tidak diblokir agar koneksi tunnel tidak terputus'
+                                        : alreadyBlocked
+                                        ? 'IP sudah masuk daftar blokir'
+                                        : 'Blokir IP ini via UFW / Fail2ban'
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                                      alreadyBlocked || isProxy
+                                        ? 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500 border-zinc-300 dark:border-zinc-700 cursor-default'
+                                        : 'bg-red-600 text-white border-red-700 hover:bg-red-700 disabled:opacity-60'
+                                    }`}
+                                  >
+                                    <Ban className="w-3 h-3" />
+                                    <span>
+                                      {isProxy
+                                        ? 'Proxy'
+                                        : alreadyBlocked
+                                        ? 'Diblokir'
+                                        : isBlocking
+                                        ? '...'
+                                        : 'Blokir'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredServiceIps.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="py-7 px-4 text-center text-zinc-500 dark:text-zinc-400"
+                          >
+                            Belum ada IP publik yang tercatat mengakses Nginx atau PM2 pada node ini
+                            (pemantauan otomatis membaca access/error log Nginx dan log PM2).
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
           <SecurityControlsPanel
             isLocalNode={Boolean(selectedNode?.isLocal)}
             status={fwStatus}
@@ -4851,6 +5129,17 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
           onCountsChange={onOpenIncidentsCountChange}
         />
       )}
+
+      {/* SUB-TAB: AUTHENTICATION & SSH AUDIT */}
+      {subTab === 'auth-audit' && (
+        <AuthAuditView timezone={alertConfig?.timezone} authFetch={authFetch} />
+      )}
+
+      {/* SUB-TAB: NETWORK & SOCKET DEFENSE */}
+      {subTab === 'network-ports' && <NetworkDefenseView authFetch={authFetch} />}
+
+      {/* SUB-TAB: PROCESS INTEGRITY & DATABASE SERVICES */}
+      {subTab === 'process-db' && <ProcessDefenseView authFetch={authFetch} />}
 
       {/* SUB-TAB 4: NOTIFIKASI TELEGRAM & ATURAN MULTI-SERVER */}
       {subTab === 'alerts' && (

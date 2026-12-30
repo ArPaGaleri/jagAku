@@ -132,6 +132,21 @@ export interface AuthenticatedRequest extends Request {
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 const MAX_FAILED_ATTEMPTS = 10;
 const LOCK_WINDOW_MS = 5 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS_ENTRIES = 2000;
+
+function pruneLoginAttempts(now: number): void {
+  if (loginAttempts.size < 500) return;
+  for (const [ip, entry] of loginAttempts.entries()) {
+    if (now >= entry.resetAt) {
+      loginAttempts.delete(ip);
+    }
+  }
+  while (loginAttempts.size >= MAX_LOGIN_ATTEMPTS_ENTRIES) {
+    const oldestKey = loginAttempts.keys().next().value;
+    if (!oldestKey) break;
+    loginAttempts.delete(oldestKey);
+  }
+}
 
 function getEnvPasscode(): string | null {
   const val = (process.env.JAGAKU_ADMIN_PASSCODE || '').trim();
@@ -310,6 +325,7 @@ export function assertLoginRateLimit(clientIp: string): void {
 
 export function recordLoginFailure(clientIp: string): void {
   const now = Date.now();
+  pruneLoginAttempts(now);
   const prev = loginAttempts.get(clientIp);
   if (!prev || now >= prev.resetAt) {
     loginAttempts.set(clientIp, { count: 1, resetAt: now + LOCK_WINDOW_MS });
@@ -395,10 +411,11 @@ export async function claimInitialAdmin(
     createdAt: new Date().toISOString(),
   };
 
-  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
   try {
     await fs.writeFile(AUTH_FILE, JSON.stringify(record, null, 2), {
       encoding: 'utf8',
+      mode: 0o600,
       flag: 'wx',
     });
   } catch (err) {
@@ -448,6 +465,7 @@ async function verifyUserCredential(
   }
 
   if (!valid) {
+    pruneLoginAttempts(now);
     const prev = loginAttempts.get(clientIp);
     if (!prev || now >= prev.resetAt) {
       loginAttempts.set(clientIp, { count: 1, resetAt: now + LOCK_WINDOW_MS });

@@ -756,6 +756,7 @@ async function recordIncidentFromAlertEvent(event: AlertEvent): Promise<void> {
     event.metric === 'test' ||
     event.metric === 'login' ||
     event.metric === 'security' ||
+    event.metric === 'service_attack' ||
     event.metric === 'power'
   ) {
     return;
@@ -2158,6 +2159,267 @@ export async function dispatchSshBruteForceAlert(params: {
       valueLabel: `${params.recentCount}x gagal (${params.ip})`,
       thresholdLabel: '>= 8 gagal / 15m',
       message: `Percobaan brute-force SSH dari IP ${params.ip} (target: ${params.lastUser || 'unknown'}, ${params.recentCount}x dalam 15 menit)`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function dispatchServiceAttackAlert(params: {
+  nodeId: string;
+  nodeName: string;
+  source: 'nginx' | 'pm2';
+  service?: string;
+  ip: string;
+  severity: 'critical' | 'high';
+  reasons: string[];
+  burstCount: number;
+  recentCount: number;
+  total24hCount: number;
+  errorCount: number;
+  suspiciousCount: number;
+  activeMinutes15m: number;
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const dedupeKey = `service-attack:${params.nodeId}:${params.source}:${params.ip}`;
+  if (!claimEventDispatchSlot(dedupeKey, 60_000)) return;
+
+  const sourceLabel = params.source === 'nginx' ? 'Nginx' : 'PM2';
+  const svcTag = params.service && params.service !== params.source ? ` (${params.service})` : '';
+  const reasonText = params.reasons.join(', ');
+  const reqTarget =
+    params.lastMethod || params.lastPath
+      ? `${params.lastMethod ?? ''} ${params.lastPath ?? ''}`.trim()
+      : '-';
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: params.severity,
+      category: 'security',
+      title: `Serangan / Akses ${sourceLabel}${svcTag} (${params.ip})`,
+      detail: `${reasonText} · Burst 1m: ${params.burstCount} req · 15m: ${params.recentCount} req · Error: ${params.errorCount}x · Mencurigakan: ${params.suspiciousCount}x · Target terakhir: ${reqTarget}${params.lastStatus ? ` [${params.lastStatus}]` : ''}`,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: params.source === 'nginx' ? 'Nginx Access Defense' : 'PM2 Access Defense',
+      sourceIp: params.ip,
+      dedupeKey,
+      dedupeMs: 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore incident store failure so alert dispatch continues
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    `🚨 <b>INDIKASI SERANGAN / AKSES TINGGI ${sourceLabel.toUpperCase()}</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `Layanan: <b>${escapeHtml(sourceLabel + svcTag)}</b>`,
+    `IP Pengakses: <code>${escapeHtml(params.ip)}</code>`,
+    `Indikasi: <b>${escapeHtml(reasonText)}</b>`,
+    `Statistik: <b>${params.burstCount}</b> req/1m · <b>${params.recentCount}</b> req/15m (${params.activeMinutes15m} mnt aktif) · 24j: <b>${params.total24hCount}</b>`,
+    `Error/Probe: <b>${params.errorCount}x</b> error · <b>${params.suspiciousCount}x</b> path sensitif`,
+    ...(reqTarget !== '-'
+      ? [
+          `Target Terakhir: <code>${escapeHtml(reqTarget)}</code>${params.lastStatus ? ` (${params.lastStatus})` : ''}`,
+        ]
+      : []),
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'service_attack',
+      severity: params.severity === 'critical' ? 'critical' : 'warning',
+      valueLabel: `${params.recentCount} req/15m (${params.ip})`,
+      thresholdLabel: reasonText,
+      message: `${sourceLabel}${svcTag}: ${reasonText} dari IP ${params.ip} (${params.burstCount} req/1m, ${params.recentCount} req/15m, ${params.errorCount} error)`,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function dispatchNetworkDefenseAlert(params: {
+  kind: 'watchlist' | 'high_volume';
+  nodeId: string;
+  nodeName: string;
+  ip: string;
+  connections: number;
+  totalSockets: number;
+  rxKbps: number;
+  txKbps: number;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const dedupeKey = `netdef:${params.kind}:${params.nodeId}:${params.ip}`;
+  if (!claimEventDispatchSlot(dedupeKey, 20 * 60_000)) return;
+
+  const isWatchlist = params.kind === 'watchlist';
+  const title = isWatchlist
+    ? `IP Watchlist Terdeteksi Aktif (${params.ip})`
+    : `High-Volume Socket IP (${params.ip} · ${params.connections} conn)`;
+  const detail = isWatchlist
+    ? `IP Watchlist/Blocklist ${params.ip} terdeteksi memiliki ${params.connections} koneksi socket aktif di ${params.nodeName}`
+    : `Total sockets: ${params.totalSockets} · IP ${params.ip} membuka ${params.connections} koneksi bersamaan · RX ${params.rxKbps.toFixed(2)} KB/s · TX ${params.txKbps.toFixed(2)} KB/s`;
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: isWatchlist ? 'critical' : 'high',
+      category: 'network',
+      title,
+      detail,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: 'Network & Socket Defense',
+      sourceIp: params.ip,
+      dedupeKey,
+      dedupeMs: 20 * 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore incident write error
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    isWatchlist ? `🚫 <b>IP WATCHLIST TERDETEKSI AKTIF</b>` : `🌐 <b>HIGH-VOLUME SOCKET ALERT</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `IP Remote: <code>${escapeHtml(params.ip)}</code>`,
+    `Koneksi Aktif IP: <b>${params.connections}</b> · Total Socket Node: <b>${params.totalSockets}</b>`,
+    `Bandwidth: RX <b>${params.rxKbps.toFixed(2)} KB/s</b> · TX <b>${params.txKbps.toFixed(2)} KB/s</b>`,
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'network',
+      severity: isWatchlist ? 'critical' : 'warning',
+      valueLabel: `${params.connections} conn (${params.ip})`,
+      thresholdLabel: isWatchlist ? 'IP Watchlist' : '>= 20 sockets',
+      message: detail,
+      telegramSent: delivery.sent,
+      telegramStatus: delivery.statusText,
+    });
+  }
+}
+
+export async function dispatchProcessWatchAlert(params: {
+  ruleId: string;
+  label: string;
+  pattern: string;
+  nodeId: string;
+  nodeName: string;
+  detail: string;
+  nodeNotificationsEnabled?: boolean;
+}): Promise<void> {
+  const dedupeKey = `procwatch:${params.ruleId}:${params.nodeId}`;
+  if (!claimEventDispatchSlot(dedupeKey, 20 * 60_000)) return;
+
+  let incidentId: string | null = null;
+  try {
+    const inc = await recordIncident({
+      severity: 'critical',
+      category: 'system',
+      title: `Process Watch Down: ${params.label}`,
+      detail: `${params.detail} (pola: ${params.pattern})`,
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      nodeRole: params.nodeId === 'local-node' ? 'hub' : 'agent',
+      sourceTag: 'Process Integrity Watch',
+      dedupeKey,
+      dedupeMs: 20 * 60_000,
+    });
+    incidentId = inc.id;
+  } catch {
+    // ignore
+  }
+
+  const config = await readAlertConfig();
+  if (isMaintenanceActive(config)) return;
+  if (params.nodeNotificationsEnabled === false) return;
+
+  const creds = getEffectiveCredentials(config);
+  const html = [
+    `⚙️ <b>PROCESS WATCHDOG TIDAK AKTIF / DOWN</b>`,
+    `Server: <b>${escapeHtml(params.nodeName)}</b>`,
+    `Target: <b>${escapeHtml(params.label)}</b> (<code>${escapeHtml(params.pattern)}</code>)`,
+    `Status: ${escapeHtml(params.detail)}`,
+    ``,
+    `• <b>Waktu:</b> ${escapeHtml(formatAlertTime(config.timezone))}`,
+  ].join('\n');
+
+  const shouldSend = config.enabled && Boolean(creds.botToken && creds.chatId);
+  const delivery = shouldSend
+    ? await dispatchTelegramHtml(creds.botToken, creds.chatId, html, creds.messageThreadId)
+    : {
+        sent: false,
+        statusText: config.enabled ? 'Telegram belum dikonfigurasi' : 'Notifikasi Telegram nonaktif',
+      };
+
+  if (incidentId && delivery.sent) {
+    void markIncidentTelegramDelivered(incidentId, true);
+  }
+
+  if (!delivery.deduplicated) {
+    await appendAlertEvent({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      metric: 'process',
+      severity: 'critical',
+      valueLabel: `${params.label}: DOWN`,
+      thresholdLabel: 'Process Watch',
+      message: `${params.label} (${params.pattern}) tidak aktif di ${params.nodeName}: ${params.detail}`,
       telegramSent: delivery.sent,
       telegramStatus: delivery.statusText,
     });

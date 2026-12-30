@@ -73,6 +73,7 @@ export interface ProcessItem {
   name: string;
   state: string;
   memoryMb: number;
+  cpuPercent?: number;
   threads: number;
 }
 
@@ -302,12 +303,35 @@ export interface SshFailedAttemptStat {
   lastSeenAt?: string;
 }
 
+export interface ServiceIpAccessStat {
+  ip: string;
+  source: 'nginx' | 'pm2';
+  service?: string;
+  count: number;
+  recentCount: number;
+  burstCount: number;
+  errorCount: number;
+  suspiciousCount: number;
+  activeMinutes15m?: number;
+  lastMethod?: string;
+  lastPath?: string;
+  lastStatus?: number;
+  attackReasons?: string[];
+  proxyOrigin?: 'cloudflare' | 'tailscale';
+  flagged: boolean;
+  lastSeenAt?: string;
+}
+
 export interface SecuritySnapshot {
   listeningPorts: ListeningPortInfo[];
   failedSsh24hCount: number;
   failedSsh15mCount: number;
   bruteForceDetected: boolean;
   topFailedIps: SshFailedAttemptStat[];
+  nginxAccess15mCount?: number;
+  pm2Access15mCount?: number;
+  serviceAttackDetected?: boolean;
+  topServiceAccessIps?: ServiceIpAccessStat[];
   checkedAt?: string;
 }
 
@@ -597,6 +621,9 @@ export interface AlertEvent {
     | 'domain_expiry'
     | 'ssl'
     | 'security'
+    | 'service_attack'
+    | 'network'
+    | 'process'
     | 'latency'
     | 'container'
     | 'test';
@@ -782,5 +809,132 @@ export interface IncidentsResponse {
   incidents: IncidentItem[];
   counts: IncidentCounts;
   nodes: Array<{ id: string; name: string; role: 'hub' | 'agent' | 'domain' }>;
+}
+
+export interface ActiveTerminalSession {
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  user: string;
+  tty: string;
+  sourceIp: string;
+  loginTime: string;
+}
+
+export interface AuthAuditNodeSummary {
+  id: string;
+  name: string;
+  isHub: boolean;
+  online: boolean;
+  sessionCount: number;
+}
+
+export interface AuthAuditResponse {
+  sessions: ActiveTerminalSession[];
+  timeline: AuditLogItem[];
+  nodes: AuthAuditNodeSummary[];
+  checkedAt: string;
+}
+
+export interface SocketConnectionItem {
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  proto: 'TCP' | 'UDP';
+  state: string;
+  localAddress: string;
+  remoteAddress: string;
+  remoteIp: string;
+  process: string;
+}
+
+export interface HighVolumeSocketIp {
+  nodeId: string;
+  nodeName: string;
+  ip: string;
+  connections: number;
+  watched: boolean;
+}
+
+export interface WatchedIpEntry {
+  ip: string;
+  note?: string;
+  addedAt: string;
+}
+
+export interface NetworkDefenseNodeSummary {
+  id: string;
+  name: string;
+  isHub: boolean;
+  online: boolean;
+  socketCount: number;
+  rxRateKbps: number;
+  txRateKbps: number;
+}
+
+export interface NetworkDefenseResponse {
+  totalSockets: number;
+  totalRxKbps: number;
+  totalTxKbps: number;
+  watchlist: WatchedIpEntry[];
+  highVolumeIps: HighVolumeSocketIp[];
+  sockets: SocketConnectionItem[];
+  nodes: NetworkDefenseNodeSummary[];
+  checkedAt: string;
+}
+
+export interface DatabaseServiceStatus {
+  mysql: 'running' | 'down';
+  postgresql: 'running' | 'down';
+}
+
+export interface ProcessWatchRule {
+  id: string;
+  label: string;
+  type: 'systemd' | 'keyword';
+  pattern: string;
+  nodeId: string;
+  createdAt: string;
+}
+
+export interface ProcessWatchStatusItem {
+  ruleId: string;
+  label: string;
+  type: 'systemd' | 'keyword';
+  pattern: string;
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  healthy: boolean;
+  matchedCount: number;
+  detail: string;
+}
+
+export interface ClusterProcessConsumer {
+  nodeId: string;
+  nodeName: string;
+  isHub: boolean;
+  pid: number;
+  name: string;
+  cpuPercent: number;
+  memoryMb: number;
+}
+
+export interface ProcessDefenseNodeSummary {
+  id: string;
+  name: string;
+  isHub: boolean;
+  online: boolean;
+  watchedCount: number;
+  databases: DatabaseServiceStatus;
+}
+
+export interface ProcessDefenseResponse {
+  nodes: ProcessDefenseNodeSummary[];
+  watches: ProcessWatchRule[];
+  watchStatuses: ProcessWatchStatusItem[];
+  topCpu: ClusterProcessConsumer[];
+  topMemory: ClusterProcessConsumer[];
+  checkedAt: string;
 }
 

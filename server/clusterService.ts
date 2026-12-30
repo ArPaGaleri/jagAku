@@ -5,7 +5,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type {
+  ActiveTerminalSession,
   AuditLogItem,
+  AuthAuditNodeSummary,
+  AuthAuditResponse,
   BatteryInfo,
   CpuCoreMetric,
   DiskHealthInfo,
@@ -15,11 +18,14 @@ import type {
   HostServiceMetric,
   ListeningPortInfo,
   LogViewerResponse,
+  NetworkDefenseNodeSummary,
+  NetworkDefenseResponse,
   NetworkInterfaceInfo,
   NginxConfigScope,
   NginxDiscoveredDir,
   NginxTestResult,
   NodeThresholds,
+  ProcessDefenseResponse,
   ProcessItem,
   RemoteCommandItem,
   RemoteContainerMetric,
@@ -38,6 +44,7 @@ import {
   downsampleHistory,
   getLatestMetrics,
   getTelemetryHistory,
+  readActiveProcesses,
 } from './telemetry.ts';
 import {
   getDockerMode,
@@ -79,8 +86,11 @@ import {
   savePm2EcosystemConfig,
 } from './serverConfigService.ts';
 import {
+  dispatchNetworkDefenseAlert,
   dispatchNodePowerAlert,
+  dispatchProcessWatchAlert,
   dispatchServerLoginAlert,
+  dispatchServiceAttackAlert,
   dispatchSshBruteForceAlert,
   evaluateClusterAlerts,
   getAlertConfigDTO,
@@ -88,18 +98,43 @@ import {
 } from './alertService.ts';
 import {
   drainLocalFailedSshEvents,
+  drainPendingAuthAuditSeeds,
+  getLocalActiveWhoSessions,
   initLocalLoginMonitor,
   pollLocalActivityEvents,
   pollLocalLoginEvents,
 } from './loginMonitor.ts';
-import { recordServerActivity } from './auditService.ts';
+import { readAuditLogs, recordServerActivity } from './auditService.ts';
 import {
   clearNodeSecurityState,
   getSecuritySnapshot,
   readLocalListeningPortsCached,
   recordFailedSshEvents,
+  recordServiceAccessEvents,
   sanitizeListeningPorts,
+  type ServiceAccessEventInput,
+  type ServiceAttackTrigger,
 } from './securityService.ts';
+import {
+  clearNodeServiceTailHistory,
+  extractServiceAccessEventsFromToolsSnapshot,
+  normalizeClientIp,
+  pollLocalServiceAccessEvents,
+} from './serviceAccessMonitor.ts';
+import {
+  analyzeClusterSocketFindings,
+  flattenSocketConnections,
+  readIpWatchlist,
+  readLocalSocketConnectionsCached,
+  sanitizeIncomingSocketConnections,
+  type NodeSocketCollectionInput,
+  type RawSocketEntry,
+} from './networkDefenseService.ts';
+import {
+  buildProcessDefenseData,
+  evaluateProcessWatchStatuses,
+  readProcessWatches,
+} from './processDefenseService.ts';
 import {
   flushTrafficStore,
   getTrafficQuotaSummarySync,
@@ -164,6 +199,9 @@ interface RuntimeNodeState {
   toolsSnapshot?: ServerToolsSnapshot;
   listeningPorts?: ListeningPortInfo[];
   listeningPortsCheckedAt?: string;
+  activeSessions?: Array<{ user: string; tty: string; sourceIp: string; loginTime: string }>;
+  socketConnections?: RawSocketEntry[];
+  totalSockets?: number;
 }
 
 const DEFAULT_NODE_THRESHOLDS: NodeThresholds = {
@@ -666,16 +704,20 @@ function sanitizeSystemUpdates(raw: unknown): SystemUpdateInfo | undefined {
 function sanitizeProcesses(raw: unknown): ProcessItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: ProcessItem[] = [];
-  for (const item of raw.slice(0, 20)) {
+  for (const item of raw.slice(0, 30)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const pid = Number(obj.pid);
     if (!Number.isFinite(pid) || pid <= 0) continue;
+    const cpuRaw = Number(obj.cpuPercent);
     out.push({
       pid: Math.floor(pid),
       name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 64) : 'proc',
       state: typeof obj.state === 'string' && obj.state.trim() ? obj.state.trim().slice(0, 4) : 'S',
       memoryMb: Math.max(0, Number(Number(obj.memoryMb ?? 0).toFixed(1)) || 0),
+      ...(Number.isFinite(cpuRaw) && cpuRaw >= 0
+        ? { cpuPercent: Number(Math.min(6400, cpuRaw).toFixed(2)) }
+        : {}),
       threads: Math.max(1, Math.floor(Number(obj.threads) || 1)),
     });
   }
@@ -1202,11 +1244,118 @@ function sanitizeBattery(
   };
 }
 
+function sanitizeIncomingServiceAccessEvents(raw: unknown): ServiceAccessEventInput[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: ServiceAccessEventInput[] = [];
+  for (const item of raw.slice(0, 200)) {
+    const o = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const rawIp = typeof o.ip === 'string' ? o.ip : '';
+    const ip = normalizeClientIp(rawIp);
+    if (!ip) continue;
+    const source: 'nginx' | 'pm2' = o.source === 'pm2' ? 'pm2' : 'nginx';
+    const count = Math.max(1, Math.min(5000, Math.round(Number(o.count) || 1)));
+    const errorCount = Math.max(0, Math.min(count, Math.round(Number(o.errorCount) || 0)));
+    const suspiciousCount = Math.max(
+      0,
+      Math.min(count, Math.round(Number(o.suspiciousCount) || 0))
+    );
+    const statusNum = Number(o.lastStatus);
+    const lastStatus =
+      Number.isFinite(statusNum) && statusNum >= 100 && statusNum < 600
+        ? Math.round(statusNum)
+        : undefined;
+    out.push({
+      source,
+      ...(typeof o.service === 'string' && o.service.trim()
+        ? { service: o.service.trim().slice(0, 48) }
+        : {}),
+      ip,
+      count,
+      errorCount,
+      suspiciousCount,
+      ...(typeof o.lastMethod === 'string' && o.lastMethod.trim()
+        ? { lastMethod: o.lastMethod.trim().slice(0, 12) }
+        : {}),
+      ...(typeof o.lastPath === 'string' && o.lastPath.trim()
+        ? { lastPath: o.lastPath.trim().slice(0, 180) }
+        : {}),
+      ...(lastStatus !== undefined ? { lastStatus } : {}),
+      seedOnly: Boolean(o.seedOnly),
+    });
+  }
+  return out;
+}
+
+function processServiceAttackTriggers(params: {
+  nodeId: string;
+  nodeName: string;
+  hostname: string;
+  triggers: ServiceAttackTrigger[];
+  nodeNotificationsEnabled: boolean;
+}): void {
+  for (const trig of params.triggers) {
+    const svcLabel = trig.source === 'nginx' ? 'Nginx' : 'PM2';
+    const svcName = trig.service && trig.service !== trig.source ? ` (${trig.service})` : '';
+    const reasonText = trig.reasons.join(', ');
+    void recordServerActivity({
+      nodeId: params.nodeId,
+      nodeName: params.nodeName,
+      category: trig.source === 'nginx' ? 'nginx' : 'pm2',
+      action: 'service_attack_detected',
+      description: `Indikasi serangan/akses tinggi ${svcLabel}${svcName} dari IP ${trig.ip}: ${reasonText} (${trig.burstCount} req/1m, ${trig.recentCount} req/15m, ${trig.errorCount} error)`,
+      user: 'Security Monitor',
+      sourceIp: trig.ip,
+      dedupeMs: 60_000,
+    });
+    void dispatchServiceAttackAlert({
+      nodeId: params.nodeId,
+      nodeName: `${params.nodeName} (${params.hostname})`,
+      source: trig.source,
+      service: trig.service,
+      ip: trig.ip,
+      severity: trig.severity,
+      reasons: trig.reasons,
+      burstCount: trig.burstCount,
+      recentCount: trig.recentCount,
+      total24hCount: trig.total24hCount,
+      errorCount: trig.errorCount,
+      suspiciousCount: trig.suspiciousCount,
+      activeMinutes15m: trig.activeMinutes15m,
+      lastMethod: trig.lastMethod,
+      lastPath: trig.lastPath,
+      lastStatus: trig.lastStatus,
+      nodeNotificationsEnabled: params.nodeNotificationsEnabled,
+    });
+  }
+}
+
+function sanitizeIncomingSessions(
+  raw: unknown
+): Array<{ user: string; tty: string; sourceIp: string; loginTime: string }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.slice(0, 40).map((s) => {
+    const o = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+    return {
+      user: typeof o.user === 'string' && o.user.trim() ? o.user.trim().slice(0, 48) : 'user',
+      tty: typeof o.tty === 'string' && o.tty.trim() ? o.tty.trim().slice(0, 32) : 'pts/0',
+      sourceIp:
+        typeof o.sourceIp === 'string' && o.sourceIp.trim() ? o.sourceIp.trim().slice(0, 64) : 'local',
+      loginTime:
+        typeof o.loginTime === 'string' && o.loginTime.trim() ? o.loginTime.trim().slice(0, 32) : '-',
+    };
+  });
+}
+
 function recordNodeSample(
   nodeId: string,
   metrics: SystemMetrics,
   toolsSnapshot?: ServerToolsSnapshot,
-  listeningPorts?: ListeningPortInfo[]
+  listeningPorts?: ListeningPortInfo[],
+  extra?: {
+    activeSessions?: Array<{ user: string; tty: string; sourceIp: string; loginTime: string }>;
+    socketConnections?: RawSocketEntry[];
+    totalSockets?: number;
+  }
 ): void {
   let state = runtimeStates.get(nodeId);
   if (!state) {
@@ -1248,6 +1397,16 @@ function recordNodeSample(
     state.listeningPorts = listeningPorts;
     state.listeningPortsCheckedAt = new Date().toISOString();
   }
+  if (extra?.activeSessions !== undefined) {
+    state.activeSessions = extra.activeSessions;
+  }
+  if (extra?.socketConnections !== undefined) {
+    state.socketConnections = extra.socketConnections;
+    state.totalSockets =
+      typeof extra.totalSockets === 'number' && Number.isFinite(extra.totalSockets)
+        ? Math.max(extra.socketConnections.length, Math.round(extra.totalSockets))
+        : extra.socketConnections.length;
+  }
 
   void recordTrafficSample(nodeId, metrics.network.totalRxBytes, metrics.network.totalTxBytes, {
     timezone: cachedAlertTimezone,
@@ -1276,7 +1435,27 @@ async function pollPullNode(node: StoredRemoteNode): Promise<void> {
     }
     const json = (await res.json()) as Record<string, unknown>;
     const normalized = normalizeRemoteMetrics(node.name, json);
-    recordNodeSample(node.id, normalized);
+    const pullTools = json.toolsSnapshot ? sanitizeToolsSnapshot(json.toolsSnapshot) : undefined;
+    recordNodeSample(node.id, normalized, pullTools);
+    const pullEvents = sanitizeIncomingServiceAccessEvents(json.serviceAccessEvents);
+    const effectivePullEvents =
+      pullEvents.length > 0
+        ? pullEvents
+        : pullTools
+        ? extractServiceAccessEventsFromToolsSnapshot(node.id, pullTools)
+        : [];
+    if (effectivePullEvents.length > 0) {
+      const svcTriggers = recordServiceAccessEvents(node.id, effectivePullEvents);
+      if (svcTriggers.length > 0) {
+        processServiceAttackTriggers({
+          nodeId: node.id,
+          nodeName: node.name,
+          hostname: normalized.hostname,
+          triggers: svcTriggers,
+          nodeNotificationsEnabled: node.thresholds.notificationsEnabled !== false,
+        });
+      }
+    }
   } catch (err) {
     const prev = runtimeStates.get(node.id) ?? {
       metrics: null,
@@ -1305,13 +1484,15 @@ export async function listClusterNodes(
   let localDockerDf: DockerDiskUsageInfo | undefined = undefined;
   let localServices: HostServiceMetric[] = [];
   let localServicesMode: 'systemd' | 'local' = 'local';
+  let localProcesses: ProcessItem[] = [];
   let localPorts: ListeningPortInfo[] = [];
   let localPing = undefined;
   try {
-    const [dockerRes, dockerDfRes, serviceRes, portsRes, pingRes] = await Promise.all([
+    const [dockerRes, dockerDfRes, serviceRes, procRes, portsRes, pingRes] = await Promise.all([
       listContainers(),
       readDockerDiskUsageCached().catch(() => undefined),
       listHostServices(),
+      readActiveProcesses().catch(() => []),
       readLocalListeningPortsCached().catch(() => []),
       readLocalPingCached(config.localThresholds.pingTarget).catch(() => undefined),
     ]);
@@ -1319,6 +1500,7 @@ export async function listClusterNodes(
     localDockerDf = dockerDfRes;
     localServices = serviceRes.services;
     localServicesMode = serviceRes.mode;
+    localProcesses = procRes;
     localPorts = portsRes;
     localPing = pingRes;
   } catch {
@@ -1360,6 +1542,7 @@ export async function listClusterNodes(
     ...(localDockerDf ? { dockerDiskUsage: localDockerDf } : {}),
     services: localServices,
     servicesMode: localServicesMode,
+    processes: localProcesses,
     security: localSecurity,
   };
   const localHistory = getTelemetryHistory(range);
@@ -1413,7 +1596,11 @@ export async function listClusterNodes(
         )
       : undefined;
     const hasSecurityData =
-      Boolean(state?.listeningPorts) || (remoteSecurity?.failedSsh24hCount ?? 0) > 0;
+      Boolean(state?.listeningPorts) ||
+      (remoteSecurity?.failedSsh24hCount ?? 0) > 0 ||
+      (remoteSecurity?.topServiceAccessIps?.length ?? 0) > 0 ||
+      (remoteSecurity?.nginxAccess15mCount ?? 0) > 0 ||
+      (remoteSecurity?.pm2Access15mCount ?? 0) > 0;
     const remoteMetrics = state?.metrics
       ? {
           ...state.metrics,
@@ -1700,6 +1887,7 @@ export async function deleteRemoteNode(
   config.remoteNodes = next;
   runtimeStates.delete(nodeId);
   clearNodeSecurityState(nodeId);
+  clearNodeServiceTailHistory(nodeId);
   await resetNodeTrafficStats(nodeId);
   await persistClusterConfig(config);
   if (removed) {
@@ -1979,7 +2167,20 @@ export async function ingestRemoteNodeMetrics(
   const listeningPorts = Array.isArray(payload.listeningPorts)
     ? sanitizeListeningPorts(payload.listeningPorts)
     : undefined;
-  recordNodeSample(node.id, metrics, toolsSnapshot, listeningPorts);
+  const activeSessions = sanitizeIncomingSessions(payload.activeSessions);
+  const socketConnections =
+    Array.isArray(payload.socketConnections)
+      ? sanitizeIncomingSocketConnections(payload.socketConnections)
+      : undefined;
+  const totalSockets =
+    typeof payload.totalSockets === 'number' && Number.isFinite(payload.totalSockets)
+      ? Math.max(0, Math.round(payload.totalSockets))
+      : undefined;
+  recordNodeSample(node.id, metrics, toolsSnapshot, listeningPorts, {
+    activeSessions,
+    socketConnections,
+    totalSockets,
+  });
 
   const nodeNotifEnabled = node.thresholds.notificationsEnabled !== false;
 
@@ -2014,6 +2215,26 @@ export async function ingestRemoteNodeMetrics(
         recentCount: trig.recentCount,
         total24hCount: trig.total24hCount,
         lastUser: trig.lastUser,
+        nodeNotificationsEnabled: nodeNotifEnabled,
+      });
+    }
+  }
+
+  const incomingServiceEvents = sanitizeIncomingServiceAccessEvents(payload.serviceAccessEvents);
+  const effectiveServiceEvents =
+    incomingServiceEvents.length > 0
+      ? incomingServiceEvents
+      : toolsSnapshot
+      ? extractServiceAccessEventsFromToolsSnapshot(node.id, toolsSnapshot)
+      : [];
+  if (effectiveServiceEvents.length > 0) {
+    const svcTriggers = recordServiceAccessEvents(node.id, effectiveServiceEvents);
+    if (svcTriggers.length > 0) {
+      processServiceAttackTriggers({
+        nodeId: node.id,
+        nodeName: node.name,
+        hostname: metrics.hostname,
+        triggers: svcTriggers,
         nodeNotificationsEnabled: nodeNotifEnabled,
       });
     }
@@ -2085,13 +2306,14 @@ export async function ingestRemoteNodeMetrics(
       const user = typeof obj.user === 'string' ? obj.user.trim().slice(0, 48) : '';
       const sourceIp = typeof obj.sourceIp === 'string' ? obj.sourceIp.trim().slice(0, 64) : '-';
       const method = typeof obj.method === 'string' ? obj.method.trim().slice(0, 48) : 'SSH / Terminal';
+      const detail = typeof obj.detail === 'string' ? obj.detail.trim().slice(0, 320) : '';
       if (user && !isRemoteLoginDuplicate(node.id, user, sourceIp)) {
         void recordServerActivity({
           nodeId: node.id,
           nodeName: node.name,
           category: 'auth',
           action: 'server_login',
-          description: `Login ${method} sebagai "${user}" (${metrics.hostname}) dari ${sourceIp}`,
+          description: detail || `Login ${method} sebagai "${user}" (${metrics.hostname}) dari ${sourceIp}`,
           user,
           sourceIp,
           dedupeMs: 15_000,
@@ -3487,15 +3709,30 @@ export function startClusterMonitor(): void {
         }
       }
 
+      const localServiceEvents = await pollLocalServiceAccessEvents().catch(() => []);
+      if (localServiceEvents.length > 0) {
+        const svcTriggers = recordServiceAccessEvents('local-node', localServiceEvents);
+        if (svcTriggers.length > 0) {
+          processServiceAttackTriggers({
+            nodeId: 'local-node',
+            nodeName: config.localName,
+            hostname: os.hostname(),
+            triggers: svcTriggers,
+            nodeNotificationsEnabled: localNotifEnabled,
+          });
+        }
+      }
+
       for (const ev of localLogins) {
         void recordServerActivity({
           nodeId: 'local-node',
           nodeName: config.localName,
           category: 'auth',
           action: 'server_login',
-          description: `Login ${ev.method} sebagai "${ev.user}" (${os.hostname()}) dari ${ev.sourceIp}`,
+          description: ev.detail || `Login ${ev.method} sebagai "${ev.user}" (${os.hostname()}) dari ${ev.sourceIp}`,
           user: ev.user,
           sourceIp: ev.sourceIp,
+          timestamp: ev.timestamp,
           dedupeMs: 15_000,
         });
         await dispatchServerLoginAlert({
@@ -3505,6 +3742,21 @@ export function startClusterMonitor(): void {
           sourceIp: ev.sourceIp,
           method: ev.method,
           nodeNotificationsEnabled: localNotifEnabled,
+        });
+      }
+
+      // Flush one-time historical auth seeds if available
+      const authSeeds = drainPendingAuthAuditSeeds();
+      for (const seed of authSeeds) {
+        void recordServerActivity({
+          nodeId: 'local-node',
+          nodeName: config.localName,
+          category: seed.category,
+          action: seed.action,
+          description: seed.description,
+          user: seed.user,
+          sourceIp: seed.sourceIp,
+          timestamp: seed.timestamp,
         });
       }
 
@@ -3523,6 +3775,11 @@ export function startClusterMonitor(): void {
 
       const nodes = await listClusterNodes();
       await evaluateClusterAlerts(nodes);
+
+      // Evaluate Network & Socket Defense watchdogs + Process Integrity watchdogs (lightweight, every 20s)
+      if (shouldPollActivity) {
+        void evaluateClusterDefenseWatchdogs(nodes).catch(() => undefined);
+      }
     } catch {
       // ignore transient monitor cycle error
     } finally {
@@ -3539,3 +3796,252 @@ export function startClusterMonitor(): void {
   }, 5000);
   timer.unref();
 }
+
+const AUTH_AUDIT_ACTIONS = new Set([
+  'server_login',
+  'ssh_bruteforce',
+  'ssh_failed',
+  'sudo_command',
+  'useradd',
+  'usermod',
+  'userdel',
+  'groupadd',
+  'groupdel',
+  'passwd',
+  'chpasswd',
+]);
+
+async function collectClusterSocketCollections(
+  nodes: ServerNodeSummary[]
+): Promise<{
+  collections: NodeSocketCollectionInput[];
+  totalByNode: Map<string, number>;
+}> {
+  const localSockData = await readLocalSocketConnectionsCached().catch(() => ({
+    totalSockets: 0,
+    sockets: [] as RawSocketEntry[],
+  }));
+
+  const collections: NodeSocketCollectionInput[] = [];
+  const totalByNode = new Map<string, number>();
+
+  for (const node of nodes) {
+    if (node.isLocal) {
+      collections.push({
+        nodeId: node.id,
+        nodeName: node.name,
+        isHub: true,
+        sockets: localSockData.sockets,
+      });
+      totalByNode.set(node.id, localSockData.totalSockets);
+    } else {
+      const state = runtimeStates.get(node.id);
+      const remoteSocks = state?.socketConnections ?? [];
+      const fallbackPortSocks: RawSocketEntry[] =
+        remoteSocks.length === 0 && state?.listeningPorts
+          ? state.listeningPorts.map((p) => ({
+              proto: p.protocol === 'udp' ? 'UDP' : 'TCP',
+              state: p.protocol === 'udp' ? 'UNCONN' : 'LISTEN',
+              localAddress: `${p.address}:${p.port}`,
+              remoteAddress: p.address.includes(':') ? ':::*' : '0.0.0.0:*',
+              remoteIp: '',
+              process: p.process || '-',
+            }))
+          : remoteSocks;
+      const total =
+        typeof state?.totalSockets === 'number'
+          ? state.totalSockets
+          : fallbackPortSocks.length;
+      collections.push({
+        nodeId: node.id,
+        nodeName: node.name,
+        isHub: false,
+        sockets: fallbackPortSocks,
+      });
+      totalByNode.set(node.id, total);
+    }
+  }
+
+  return { collections, totalByNode };
+}
+
+async function evaluateClusterDefenseWatchdogs(nodes: ServerNodeSummary[]): Promise<void> {
+  const [watchlist, processWatches, sockInfo] = await Promise.all([
+    readIpWatchlist().catch(() => []),
+    readProcessWatches().catch(() => []),
+    collectClusterSocketCollections(nodes),
+  ]);
+
+  if (watchlist.length > 0 || sockInfo.collections.length > 0) {
+    const findings = analyzeClusterSocketFindings(sockInfo.collections, watchlist);
+    for (const hit of findings.watchlistHits) {
+      const node = nodes.find((n) => n.id === hit.nodeId);
+      if (!node) continue;
+      void dispatchNetworkDefenseAlert({
+        kind: 'watchlist',
+        nodeId: node.id,
+        nodeName: node.name,
+        ip: hit.ip,
+        connections: hit.connections,
+        totalSockets: sockInfo.totalByNode.get(node.id) ?? 0,
+        rxKbps: node.metrics?.network.rxRateKbps ?? 0,
+        txKbps: node.metrics?.network.txRateKbps ?? 0,
+        nodeNotificationsEnabled: node.thresholds.notificationsEnabled !== false,
+      });
+    }
+    for (const hv of findings.highVolumeIps) {
+      const node = nodes.find((n) => n.id === hv.nodeId);
+      if (!node) continue;
+      void dispatchNetworkDefenseAlert({
+        kind: 'high_volume',
+        nodeId: node.id,
+        nodeName: node.name,
+        ip: hv.ip,
+        connections: hv.connections,
+        totalSockets: sockInfo.totalByNode.get(node.id) ?? 0,
+        rxKbps: node.metrics?.network.rxRateKbps ?? 0,
+        txKbps: node.metrics?.network.txRateKbps ?? 0,
+        nodeNotificationsEnabled: node.thresholds.notificationsEnabled !== false,
+      });
+    }
+  }
+
+  if (processWatches.length > 0) {
+    const statuses = evaluateProcessWatchStatuses(nodes, processWatches);
+    for (const st of statuses) {
+      if (st.healthy) continue;
+      const node = nodes.find((n) => n.id === st.nodeId);
+      if (!node || node.status === 'offline') continue;
+      void dispatchProcessWatchAlert({
+        ruleId: st.ruleId,
+        label: st.label,
+        pattern: st.pattern,
+        nodeId: node.id,
+        nodeName: node.name,
+        detail: st.detail,
+        nodeNotificationsEnabled: node.thresholds.notificationsEnabled !== false,
+      });
+    }
+  }
+}
+
+export async function getAuthAuditSnapshot(nodeId?: string): Promise<AuthAuditResponse> {
+  const [nodes, localSessions, allLogs] = await Promise.all([
+    listClusterNodes(),
+    getLocalActiveWhoSessions().catch(() => []),
+    readAuditLogs({ limit: 500 }),
+  ]);
+
+  const sessions: ActiveTerminalSession[] = [];
+  const nodeSummaries: AuthAuditNodeSummary[] = [];
+
+  for (const node of nodes) {
+    const rawList = node.isLocal
+      ? localSessions
+      : runtimeStates.get(node.id)?.activeSessions ?? [];
+    nodeSummaries.push({
+      id: node.id,
+      name: node.name,
+      isHub: node.isLocal,
+      online: node.status !== 'offline',
+      sessionCount: rawList.length,
+    });
+    if (nodeId && nodeId !== 'all' && node.id !== nodeId) continue;
+    for (const s of rawList) {
+      sessions.push({
+        nodeId: node.id,
+        nodeName: node.name,
+        isHub: node.isLocal,
+        user: s.user,
+        tty: s.tty,
+        sourceIp: s.sourceIp,
+        loginTime: s.loginTime,
+      });
+    }
+  }
+
+  const timeline = allLogs
+    .filter((item) => {
+      if (nodeId && nodeId !== 'all' && item.nodeId !== nodeId) return false;
+      return AUTH_AUDIT_ACTIONS.has(item.action);
+    })
+    .slice(0, 120);
+
+  return {
+    sessions,
+    timeline,
+    nodes: nodeSummaries,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export async function getNetworkDefenseSnapshot(
+  nodeId?: string
+): Promise<NetworkDefenseResponse> {
+  const [nodes, watchlist] = await Promise.all([
+    listClusterNodes(),
+    readIpWatchlist(),
+  ]);
+  const { collections, totalByNode } = await collectClusterSocketCollections(nodes);
+
+  const nodeSummaries: NetworkDefenseNodeSummary[] = nodes.map((node) => ({
+    id: node.id,
+    name: node.name,
+    isHub: node.isLocal,
+    online: node.status !== 'offline',
+    socketCount: totalByNode.get(node.id) ?? 0,
+    rxRateKbps: node.metrics?.network.rxRateKbps ?? 0,
+    txRateKbps: node.metrics?.network.txRateKbps ?? 0,
+  }));
+
+  const scopedCollections =
+    nodeId && nodeId !== 'all'
+      ? collections.filter((c) => c.nodeId === nodeId)
+      : collections;
+
+  const findings = analyzeClusterSocketFindings(scopedCollections, watchlist);
+  const sockets = flattenSocketConnections(collections, nodeId, 160);
+
+  const scopedSummaries =
+    nodeId && nodeId !== 'all'
+      ? nodeSummaries.filter((n) => n.id === nodeId)
+      : nodeSummaries;
+
+  const totalSockets = scopedSummaries.reduce((sum, n) => sum + n.socketCount, 0);
+  const totalRxKbps = Number(
+    scopedSummaries.reduce((sum, n) => sum + n.rxRateKbps, 0).toFixed(2)
+  );
+  const totalTxKbps = Number(
+    scopedSummaries.reduce((sum, n) => sum + n.txRateKbps, 0).toFixed(2)
+  );
+
+  return {
+    totalSockets,
+    totalRxKbps,
+    totalTxKbps,
+    watchlist,
+    highVolumeIps: findings.highVolumeIps,
+    sockets,
+    nodes: nodeSummaries,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export async function getProcessDefenseSnapshot(
+  nodeId?: string
+): Promise<ProcessDefenseResponse> {
+  const [nodes, watches] = await Promise.all([
+    listClusterNodes(),
+    readProcessWatches(),
+  ]);
+  const data = buildProcessDefenseData(nodes, watches, nodeId);
+  return {
+    nodes: data.nodeSummaries,
+    watches,
+    watchStatuses: data.watchStatuses,
+    topCpu: data.topCpu,
+    topMemory: data.topMemory,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
