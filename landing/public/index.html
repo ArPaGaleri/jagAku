@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>jagAku — Personal Cloud OS &amp; Multi-Server Monitor</title>
+    <meta
+      name="description"
+      content="Platform self-hosted Personal Cloud OS & Monitoring Multi-Server: Docker, Nginx, PM2, audit SSH, inspeksi port, uptime domain, dan notifikasi Telegram/PWA."
+    />
+    <meta property="og:title" content="jagAku — Personal Cloud OS & Multi-Server Monitor" />
+    <meta
+      property="og:description"
+      content="Pantau cluster server rumah & VPS, Docker Compose, Nginx, PM2, keamanan SSH, serta notifikasi Telegram & Web Push dalam satu panel ringan."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- Top Bar: Strictly 3 zones -->
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="#top" class="brand-wordmark">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="M9 12l2 2 4-4" />
+            </svg>
+          </span>
+          <span>jagAku</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Navigasi Utama">
+          <a href="#kemampuan" class="nav-link">Kemampuan</a>
+          <a href="#arsitektur" class="nav-link">Arsitektur</a>
+          <a href="#instalasi" class="nav-link">Instalasi</a>
+          <a
+            href="https://github.com/ArPaGaleri/jagAku"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="nav-link"
+          >
+            GitHub
+          </a>
+        </nav>
+
+        <a
+          href="https://github.com/ArPaGaleri/jagAku"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn-primary"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Download jagAku</span>
+        </a>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero Section -->
+      <section class="hero">
+        <div class="container">
+          <div class="hero-grid">
+            <div class="hero-copy">
+              <div class="kicker-line">
+                <span>Self-Hosted</span>
+                <span class="kicker-sep" aria-hidden="true">·</span>
+                <span>Personal Cloud OS</span>
+                <span class="kicker-sep" aria-hidden="true">·</span>
+                <span>MIT Open Source</span>
+              </div>
+              <h1 class="hero-title">
+                Kendali Penuh <span class="hero-highlight">Server Rumah &amp; Cluster</span> dalam Satu Panel Ringan.
+              </h1>
+              <p class="hero-desc">
+                Pantau CPU, RAM, disk S.M.A.R.T, container Docker Compose, Nginx, PM2, sesi login
+                SSH, soket jaringan aktif, serta uptime domain dari satu dasbor mandiri — tanpa
+                agen berat atau layanan cloud berbayar.
+              </p>
+              <div class="hero-actions">
+                <a
+                  href="https://github.com/ArPaGaleri/jagAku"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-primary"
+                >
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>Download di GitHub</span>
+                </a>
+                <a href="#instalasi" class="hero-link">Lihat Cara Pasang</a>
+              </div>
+            </div>
+
+            <div class="hero-visual">
+              <div class="console-card" aria-label="Pratinjau Telemetri Cluster jagAku">
+                <div class="console-head">
+                  <span class="console-title">Ringkasan Node Cluster (Hub + Agent)</span>
+                  <span class="console-meta">Evaluasi 5 detik</span>
+                </div>
+
+                <table class="node-table">
+                  <thead>
+                    <tr>
+                      <th>Node</th>
+                      <th>Status</th>
+                      <th class="num">CPU</th>
+                      <th class="num">RAM</th>
+                      <th class="num">Soket</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <strong>Home-Hub</strong><br />
+                        <span class="console-meta">Hub · Ubuntu 24.04</span>
+                      </td>
+                      <td><span class="state-online">Terhubung</span></td>
+                      <td class="num">14.2%</td>
+                      <td class="num">3.8 GB</td>
+                      <td class="num">140</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <strong>VPS-App-01</strong><br />
+                        <span class="console-meta">Push Agent · Debian 12</span>
+                      </td>
+                      <td><span class="state-online">Terhubung</span></td>
+                      <td class="num">28.6%</td>
+                      <td class="num">1.9 GB</td>
+                      <td class="num">73</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <strong>Staging-Node</strong><br />
+                        <span class="console-meta">Push Agent · Tailscale</span>
+                      </td>
+                      <td><span class="state-online">Terhubung</span></td>
+                      <td class="num">9.4%</td>
+                      <td class="num">2.4 GB</td>
+                      <td class="num">194</td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div class="console-foot">
+                  <span>Telegram · Web Push PWA · Audit SSH</span>
+                  <span class="font-mono">ArPaGaleri/jagAku</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="proof-strip">
+            <div class="proof-item">
+              <div class="proof-val tabular-nums">0 Runtime Node</div>
+              <div class="proof-label">Agen remote murni Bash (`jagaku-agent.sh`)</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-val tabular-nums">5 Detik</div>
+              <div class="proof-label">Interval evaluasi batas resource &amp; insiden</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-val tabular-nums">3 Kanal Alert</div>
+              <div class="proof-label">Telegram Bot, Web Push PWA &amp; Suara Lokal</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-val tabular-nums">Lisensi MIT</div>
+              <div class="proof-label">100% open source, kode penuh di GitHub</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Capabilities -->
+      <section id="kemampuan" class="section">
+        <div class="container">
+          <div class="section-head">
+            <h2 class="section-title">Semua yang Dibutuhkan Admin Server, Tanpa Kebisingan Enterprise</h2>
+            <p class="section-sub">
+              Dirancang untuk server rumah, VPS pribadi, dan kluster kecil-menengah yang butuh
+              visibilitas cepat dan kendali langsung.
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card bento-wide">
+              <div>
+                <div class="bento-num">01. Multi-Server &amp; Telemetri Real-Time</div>
+                <h3 class="bento-title">Monitoring Cluster CPU, RAM, Disk S.M.A.R.T &amp; Baterai</h3>
+                <p class="bento-text">
+                  Pantau penggunaan prosesor per core, memori, disk beserta inode (`df -i`), suhu
+                  perangkat, ping latency, kuota bandwidth RX/TX, serta status baterai bagi laptop
+                  atau mini-PC yang dijadikan server rumah.
+                </p>
+              </div>
+              <div class="bento-spec">Hub Node.js / Docker + Push Agent Bash tanpa dependensi berat</div>
+            </article>
+
+            <article class="bento-card">
+              <div>
+                <div class="bento-num">02. Audit SSH &amp; Soket</div>
+                <h3 class="bento-title">Deteksi Brute-Force, Sesi Login &amp; `ss -tunap`</h3>
+                <p class="bento-text">
+                  Lacak siapa saja yang sedang aktif (`who`), eskalasi `sudo`, percobaan login SSH
+                  gagal, daftar port terbuka, serta watchlist IP mencurigakan lintas node.
+                </p>
+              </div>
+              <div class="bento-spec">IP pengunjung asli di balik Cloudflare &amp; Tailscale</div>
+            </article>
+
+            <article class="bento-card">
+              <div>
+                <div class="bento-num">03. Infrastruktur Layanan</div>
+                <h3 class="bento-title">Kontrol Docker, Compose, Nginx &amp; PM2</h3>
+                <p class="bento-text">
+                  Mulai, hentikan, atau muat ulang container Docker, bersihkan cache build, uji
+                  sintaks `nginx -t`, kelola vhost, dan pantau aplikasi PM2 beserta log error-nya.
+                </p>
+              </div>
+              <div class="bento-spec">Inspeksi proses DB MySQL/PostgreSQL &amp; Top CPU/RAM</div>
+            </article>
+
+            <article class="bento-card bento-wide">
+              <div>
+                <div class="bento-num">04. Uptime Domain &amp; Notifikasi Berlapis</div>
+                <h3 class="bento-title">Pemantauan HTTP, SSL, RDAP Expiry, Telegram &amp; Web Push PWA</h3>
+                <p class="bento-text">
+                  Uji ketersediaan situs, hitung sisa masa aktif sertifikat SSL dan tanggal expired
+                  domain via RDAP. Terima peringatan langsung lewat Telegram Bot (lengkap dengan Mode
+                  Maintenance &amp; Digest terjadwal), Web Push PWA di Android/iOS, serta audio
+                  peringatan lokal di peramban.
+                </p>
+              </div>
+              <div class="bento-spec">Notifikasi otomatis untuk shutdown, recovery, domain down &amp; serangan Nginx</div>
+            </article>
+
+            <article class="bento-card bento-wide">
+              <div>
+                <div class="bento-num">05. Ruang Kerja Harian</div>
+                <h3 class="bento-title">Web Terminal (PTY) &amp; Cloud File Manager Terisolasi</h3>
+                <p class="bento-text">
+                  Akses shell server lokal maupun remote langsung dari browser dengan pengamanan
+                  origin WebSocket dan re-autentikasi kata sandi opsional, plus unggah/kelola berkas
+                  server dari satu tab yang sama.
+                </p>
+              </div>
+              <div class="bento-spec">Akses file terkurung &amp; penghapusan token agent dari environment PTY</div>
+            </article>
+
+            <article class="bento-card">
+              <div>
+                <div class="bento-num">06. Pembaruan Sistem</div>
+                <h3 class="bento-title">Cek &amp; Terapkan Update Paket OS</h3>
+                <p class="bento-text">
+                  Pantau paket `apt` yang menunggu pembaruan keamanan di setiap node dan jalankan
+                  pembaruan dengan ringkasan riwayat aktivitas yang tercatat rapi.
+                </p>
+              </div>
+              <div class="bento-spec">Audit log terpusat lintas server</div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Architecture & Security -->
+      <section id="arsitektur" class="section">
+        <div class="container">
+          <div class="section-head">
+            <h2 class="section-title">Arsitektur Terpisah yang Aman dari Bawaan</h2>
+            <p class="section-sub">
+              Dirancang agar aman dijalankan di balik reverse proxy publik maupun jaringan privat
+              Tailscale.
+            </p>
+          </div>
+
+          <div class="arch-grid">
+            <div class="arch-panel">
+              <h3 class="bento-title">Hub Server (Pusat Kendali)</h3>
+              <ul class="arch-list">
+                <li>
+                  <strong>Otentikasi Berlapis:</strong> Sesi bertanda tangan HMAC-SHA256, hashing
+                  kata sandi `scrypt`, pembatasan percobaan login per IP, serta dukungan 2FA TOTP +
+                  kode pemulihan.
+                </li>
+                <li>
+                  <strong>Proteksi SSRF &amp; Header Aman:</strong> Pengecekan alamat IP pada target
+                  uptime/pull agar tidak menyasar metadata internal, lengkap dengan sandboxing
+                  pratinjau berkas mentah.
+                </li>
+                <li>
+                  <strong>Validasi CSWSH WebSocket:</strong> Koneksi Web Terminal hanya diizinkan
+                  dari origin panel yang sah dan dilengkapi batas waktu sesi diam.
+                </li>
+              </ul>
+            </div>
+
+            <div class="arch-panel">
+              <h3 class="bento-title">Remote Push Agent (Bash v2.7)</h3>
+              <ul class="arch-list">
+                <li>
+                  <strong>Direktori Runtime Privat:</strong> File cache, state, dan PID disimpan di
+                  folder khusus berizin `0700` dengan `umask 077` dan `UMask=0077` pada systemd.
+                </li>
+                <li>
+                  <strong>Token Tersembunyi dari Tabel Proses:</strong> Header otorisasi dikirim ke
+                  `curl` lewat stdin tanpa pernah muncul di argumen CLI (`ps aux`) serta diblokir
+                  dari redirect lintas host.
+                </li>
+                <li>
+                  <strong>Shell PTY Bersih:</strong> Token node dihapus dari variabel environment
+                  sebelum proses shell interaktif di-fork.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Install & Download -->
+      <section id="instalasi" class="section">
+        <div class="container">
+          <div class="section-head">
+            <h2 class="section-title">Mulai Pasang di Server Anda</h2>
+            <p class="section-sub">
+              Pilih metode instalasi sesuai infrastruktur Anda — via Docker Compose, Node.js/PM2,
+              atau langsung mengunduh kode sumber dari GitHub.
+            </p>
+          </div>
+
+          <div class="install-box">
+            <div class="install-bar">
+              <div class="tab-group" role="tablist" aria-label="Metode Instalasi">
+                <button type="button" class="tab-btn" role="tab" data-tab="docker" aria-selected="true">
+                  Docker Compose
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="node" aria-selected="false">
+                  Node.js &amp; PM2
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="agent" aria-selected="false">
+                  Push Agent Remote
+                </button>
+              </div>
+
+              <button type="button" id="copy-snippet-btn" class="btn-secondary">
+                Salin Perintah
+              </button>
+            </div>
+
+            <div class="code-wrap">
+              <pre><code id="install-code"></code></pre>
+            </div>
+
+            <div class="install-cta-row">
+              <div>
+                <strong>Siap mengunduh atau memeriksa kode sumber jagAku?</strong>
+                <div class="proof-label">
+                  Tersedia lengkap dengan dokumentasi Bahasa Indonesia, skrip deploy, dan MIT License.
+                </div>
+              </div>
+
+              <a
+                href="https://github.com/ArPaGaleri/jagAku"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn-primary"
+              >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Download jagAku di GitHub</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Quiet Footer -->
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div>
+          <strong style="color: var(--text)">jagAku</strong> — Self-Hosted Personal Cloud OS &amp;
+          Multi-Server Monitor (Lisensi MIT)
+        </div>
+
+        <div class="footer-actions">
+          <a href="#kemampuan">Kemampuan</a>
+          <a href="#arsitektur">Arsitektur</a>
+          <a href="#instalasi">Instalasi</a>
+          <a
+            href="https://github.com/ArPaGaleri/jagAku"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            github.com/ArPaGaleri/jagAku
+          </a>
+          <button type="button" id="theme-toggle" class="btn-secondary">Mode Terang</button>
+        </div>
+      </div>
+    </footer>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
