@@ -5149,22 +5149,46 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
             {/* CARD 0: NOTIFIKASI WEB LANGSUNG (TANPA PIHAK KETIGA — ALA LOKASIKU.WEB.ID) */}
             <div className="neo-card rounded-2xl p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-400/50">
-                    <Volume2 className="w-5 h-5" />
+                <div className="flex items-start gap-3 min-w-0">
+                  <span
+                    className={`shrink-0 p-2.5 rounded-xl border transition-colors ${
+                      soundEnabled
+                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-400/50'
+                        : 'bg-zinc-100 dark:bg-zinc-800/80 text-zinc-500 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700'
+                    }`}
+                  >
+                    {soundEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
                   </span>
-                  <div>
-                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50 leading-snug">
                       Notifikasi Web Langsung (Lokal)
                     </h2>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed mt-0.5">
                       100% lokal di browser saat web aktif — tanpa pihak ketiga (ala lokasiku.web.id)
                     </p>
                   </div>
                 </div>
-                <span className="px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide border bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-400/60">
-                  {soundEnabled ? 'Suara Aktif' : 'Bisu'}
-                </span>
+                <button
+                  type="button"
+                  onClick={onToggleSound}
+                  title={
+                    soundEnabled
+                      ? 'Klik untuk membisukan suara notifikasi'
+                      : 'Klik untuk mengaktifkan suara notifikasi'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 border transition-colors ${
+                    soundEnabled
+                      ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-500/40 hover:bg-emerald-200/70 dark:hover:bg-emerald-900/60'
+                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700 hover:bg-zinc-200/70 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{soundEnabled ? 'Suara Aktif' : 'Bisu'}</span>
+                </button>
               </div>
 
               <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
@@ -5173,25 +5197,33 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="p-3 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-zinc-950 dark:text-zinc-100 flex items-center gap-1.5">
-                      <Volume2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>Suara Alert Audio</span>
-                    </span>
-                    <span className="text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                      {soundEnabled ? 'Aktif' : 'Bisu'}
-                    </span>
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col justify-between gap-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-zinc-950 dark:text-zinc-100 flex items-center gap-1.5 min-w-0">
+                        <Volume2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span className="truncate">Suara Alert Audio</span>
+                      </span>
+                      <span
+                        className={`text-[11px] font-mono font-bold whitespace-nowrap shrink-0 ${
+                          soundEnabled
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {soundEnabled ? 'Aktif' : 'Bisu'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                      Memutar nada peringatan sintetis otomatis saat terjadi batas limit, offline, atau
+                      login SSH.
+                    </p>
                   </div>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Memutar nada peringatan sintetis otomatis saat terjadi batas limit, offline, atau
-                    login SSH.
-                  </p>
-                  <div className="pt-1.5 flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={onToggleSound}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors"
+                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors"
                     >
                       {soundEnabled ? 'Bisukan' : 'Aktifkan'}
                     </button>
@@ -5199,7 +5231,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onTestSound('warning')}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#F5C518] text-zinc-950 hover:bg-[#e5b713] transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap bg-[#F5C518] text-zinc-950 hover:bg-[#e5b713] transition-colors"
                         title="Tes bunyi nada lonceng peringatan normal"
                       >
                         Uji Suara
@@ -5209,7 +5241,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onTestSound('critical')}
-                        className="px-2 py-1 rounded-lg text-[11px] font-bold bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 hover:bg-red-200 transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 hover:bg-red-200 dark:hover:bg-red-900/60 transition-colors"
                         title="Tes bunyi sirine kritis"
                       >
                         Uji Kritis
@@ -5235,34 +5267,41 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
             {/* CARD 1: NOTIFIKASI PWA & WEB PUSH (SEMUA SERVER) */}
             <div className="neo-card rounded-2xl p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="p-2.5 rounded-xl bg-[#F5C518]/25 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                <div className="flex items-start gap-3 min-w-0">
+                  <span className="shrink-0 p-2.5 rounded-xl bg-[#F5C518]/25 text-amber-800 dark:text-amber-300 border border-amber-500/30">
                     <Smartphone className="w-5 h-5" />
                   </span>
-                  <div>
-                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50 leading-snug">
                       Notifikasi PWA &amp; Web Push
                     </h2>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed mt-0.5">
                       Kirim langsung ke perangkat Android, iPhone, dan desktop
                     </p>
                   </div>
                 </div>
-                <span
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide border ${
+                {(() => {
+                  const pwaActive =
                     typeof Notification !== 'undefined' &&
                     Notification.permission === 'granted' &&
-                    localStorage.getItem('jagaku_browser_notif') === '1'
-                      ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-400/60'
-                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700'
-                  }`}
-                >
-                  {typeof Notification !== 'undefined' &&
-                  Notification.permission === 'granted' &&
-                  localStorage.getItem('jagaku_browser_notif') === '1'
-                    ? 'PWA Aktif'
-                    : 'Nonaktif'}
-                </span>
+                    localStorage.getItem('jagaku_browser_notif') === '1';
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 border ${
+                        pwaActive
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-500/40'
+                          : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700'
+                      }`}
+                    >
+                      {pwaActive ? (
+                        <Bell className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <BellOff className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{pwaActive ? 'PWA Aktif' : 'Nonaktif'}</span>
+                    </span>
+                  );
+                })()}
               </div>
 
               <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
@@ -5341,7 +5380,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                   type="button"
                   disabled={pwaPushBusy}
                   onClick={() => void handleTogglePwaPush()}
-                  className="neo-btn-primary px-3.5 py-2 text-xs font-bold rounded-lg disabled:opacity-50"
+                  className="neo-btn-primary px-3.5 py-2 text-xs font-bold rounded-xl whitespace-nowrap disabled:opacity-50"
                 >
                   {pwaPushBusy
                     ? 'Memproses...'
@@ -5355,7 +5394,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
                   type="button"
                   disabled={pwaPushBusy}
                   onClick={() => void handleTestPwaPush()}
-                  className="neo-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg disabled:opacity-50"
+                  className="neo-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl whitespace-nowrap disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>Kirim Tes Notifikasi PWA</span>
@@ -5372,24 +5411,24 @@ export const MonitorView: React.FC<MonitorViewProps> = ({
             {/* CARD 1B: MODE MAINTENANCE (MUTE NOTIFIKASI SEMENTARA) */}
             <div className="neo-card rounded-2xl p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-400/50">
+                <div className="flex items-start gap-3 min-w-0">
+                  <span className="shrink-0 p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-400/50">
                     <PauseCircle className="w-5 h-5" />
                   </span>
-                  <div>
-                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-lg font-extrabold text-zinc-950 dark:text-zinc-50 leading-snug">
                       Mode Maintenance
                     </h2>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed mt-0.5">
                       Bisukan alert otomatis sementara saat update/restart server rumah
                     </p>
                   </div>
                 </div>
                 <span
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide border shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 border ${
                     alertConfig?.maintenance?.active
-                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-400/60'
-                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
+                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-500/40'
+                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700'
                   }`}
                 >
                   {alertConfig?.maintenance?.active ? 'Aktif' : 'Nonaktif'}
